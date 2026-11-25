@@ -40,6 +40,59 @@ public class GameInit : MonoBehaviour
         ConfigureGame();
         _loadServerMessageCancellation = new CancellationTokenSource();
         LoadServerMessage(_loadServerMessageCancellation.Token);
+        TryLocalAutoLogin();
+    }
+
+    /// <summary>
+    /// 本地服务器自动登录：确认“本地服务器已启动 + 有可复用凭据”后，
+    /// 隐藏账号密码输入区并直接登录。任一条件不满足都保持原有手动登录界面。
+    /// </summary>
+    private async void TryLocalAutoLogin()
+    {
+        try
+        {
+            if (!AutoLoginSettings.Enabled)
+            {
+                Debug.Log("[LegacyGwent] 自动登录: 已被 GWENT_AUTO_LOGIN 关闭");
+                return;
+            }
+
+            var serverUrl = Bootstrapper.ServerUrl;
+            if (!Bootstrapper.IsLocalServer && !AutoLoginSettings.AllowRemoteServer)
+            {
+                Debug.Log("[LegacyGwent] 自动登录: 服务器非本地 (" + serverUrl + "), 保留登录界面");
+                return;
+            }
+
+            if (AutoLoginSettings.LoadCredentials() == null)
+            {
+                Debug.Log("[LegacyGwent] 自动登录: 没有已保存的账号, 保留登录界面");
+                return;
+            }
+
+            // 探测本地服务器是否已启动（仅 TCP 连接，不发起业务请求）
+            var listening = await AutoLoginSettings.IsServerListeningAsync(serverUrl, 3000);
+            if (!listening)
+            {
+                Debug.Log("[LegacyGwent] 自动登录: 本地服务器未响应 (" + serverUrl + "), 保留登录界面");
+                return;
+            }
+
+            if (this == null) return;
+
+            var loginClick = FindObjectOfType<LoginClick>();
+            if (loginClick == null)
+            {
+                Debug.LogWarning("[LegacyGwent] 自动登录: 未找到登录界面组件");
+                return;
+            }
+            Debug.Log("[LegacyGwent] 自动登录: 检测到本地服务器 " + serverUrl + ", 跳过登录界面");
+            loginClick.TryAutoLogin();
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[LegacyGwent] 自动登录初始化失败: " + e.GetBaseException().GetType().Name);
+        }
     }
 
     private int newsRequest;
@@ -216,9 +269,12 @@ public class GameInit : MonoBehaviour
                 new Vector2(NotesContext.sizeDelta.x, NotesText.GetComponent<RectTransform>().sizeDelta.y);
         }
 
+        // 自动登录可能已经切走场景，此时本对象已销毁，避免访问空引用
+        if (this == null) return;
+
         foreach (var objLock in ObjectLocks)
         {
-            objLock.SetActive(false);
+            if (objLock != null) objLock.SetActive(false);
         }
         OnGameLoad?.Invoke();
     }

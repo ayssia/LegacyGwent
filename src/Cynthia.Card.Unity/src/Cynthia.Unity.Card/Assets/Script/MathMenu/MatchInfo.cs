@@ -66,6 +66,16 @@ public class MatchInfo : MonoBehaviour
     public bool IsRankMatch { get; private set; }
     private AiQuickMatchSelector _aiSelector;
 
+    // 供 AI 对手选择器列出玩家已保存的套牌, 作为"让 AI 使用哪副牌"的候选项。
+    public IList<DeckModel> SavedDecks
+    {
+        get
+        {
+            try { return _client?.User?.Decks; }
+            catch { return null; }
+        }
+    }
+
     private GwentClientService _client { get => DependencyResolver.Container.Resolve<GwentClientService>(); }
     private GlobalUIService _UIService { get => DependencyResolver.Container.Resolve<GlobalUIService>(); }
     private LocalizationService _translator { get => DependencyResolver.Container.Resolve<LocalizationService>(); }

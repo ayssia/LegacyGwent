@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Assets.Script.Localization;
+using Cynthia.Card;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -8,6 +9,12 @@ using UnityEngine.UI;
 // GwentButton prefab. Selecting a row starts its forced AI match immediately.
 // The trigger is anchored under the whole card/password panel (CardShow in
 // Game.unity) and the opponent list still unfolds upwards from it.
+//
+// The picker also exposes which deck the AI should play: the bottom row of the
+// opponent panel is a drop-down that lists the AI's own built-in deck plus every
+// deck saved on the player's account. The selection is carried to the server in
+// the match password as "aiN@<deckIndex>", which GwentMatchs.PlayerJoin parses
+// before it builds the AIPlayer.
 public sealed class AiQuickMatchSelector : MonoBehaviour
 {
     public sealed class Opponent
@@ -37,13 +44,22 @@ public sealed class AiQuickMatchSelector : MonoBehaviour
     // The trigger hangs from the bottom edge of the whole card/password panel.
     private const float PanelGap = 12f;
     private const float PopupGap = 4f;
+    // Built-in AI deck is represented by -1; player deck indexes are 0-based.
+    private const int BuiltInDeck = -1;
+    private const int MaxDeckLabelChars = 14;
+
     private MatchInfo owner;
     private GameObject root;
     private GameObject popup;
+    private GameObject deckPopup;
     private Text triggerLabel;
+    private Text deckLabel;
     private readonly List<Row> rows = new List<Row>();
+    private readonly List<DeckRow> deckRows = new List<DeckRow>();
+    private int selectedDeck = BuiltInDeck;
 
     private sealed class Row { public Opponent Opponent; public Text Label; }
+    private sealed class DeckRow { public int DeckIndex; public Text Label; public GameObject Root; }
 
     public static AiQuickMatchSelector Attach(MatchInfo matchInfo)
     {
@@ -92,26 +108,47 @@ public sealed class AiQuickMatchSelector : MonoBehaviour
         triggerLabel = trigger.GetComponentInChildren<Text>();
         trigger.GetComponent<Button>().onClick.AddListener(Toggle);
 
+        // Row 0 holds the deck drop-down, rows 1..N hold the opponents.
+        var totalRows = Opponents.Count + 1;
         popup = new GameObject("AiQuickMatchPopup", typeof(RectTransform));
         popup.layer = root.layer;
         var popupRect = popup.GetComponent<RectTransform>();
         popupRect.SetParent(root.transform, false);
         popupRect.anchorMin = popupRect.anchorMax = new Vector2(.5f, 0f);
         popupRect.pivot = new Vector2(.5f, 0f);
-        popupRect.sizeDelta = new Vector2(panelWidth, Opponents.Count * RowHeight);
+        popupRect.sizeDelta = new Vector2(panelWidth, totalRows * RowHeight);
         // Rows keep unfolding upwards, exactly as they did before the move.
         popupRect.anchoredPosition = new Vector2(0f, TriggerHeight + PopupGap);
+
+        var deckButton = MakeLegacyButton(prefab, popup.transform, "AiQuickMatchDeck",
+            new Vector2(0f, 0f), RowHeight, panelWidth);
+        deckLabel = deckButton.GetComponentInChildren<Text>();
+        deckButton.GetComponent<Button>().onClick.AddListener(ToggleDeckMenu);
 
         foreach (var opponent in Opponents)
         {
             var current = opponent;
             var button = MakeLegacyButton(prefab, popup.transform, "AiQuickMatch-" + current.Index,
-                new Vector2(0f, current.Index * RowHeight), RowHeight, panelWidth);
+                new Vector2(0f, (current.Index + 1) * RowHeight), RowHeight, panelWidth);
             var label = button.GetComponentInChildren<Text>();
             rows.Add(new Row { Opponent = current, Label = label });
             button.GetComponent<Button>().onClick.AddListener(() => StartOpponent(current));
         }
+
+        // The deck list unfolds upwards from the deck row and covers the opponent
+        // rows while it is open; picking an entry closes it again.
+        deckPopup = new GameObject("AiQuickMatchDeckPopup", typeof(RectTransform));
+        deckPopup.layer = root.layer;
+        var deckPopupRect = deckPopup.GetComponent<RectTransform>();
+        deckPopupRect.SetParent(popup.transform, false);
+        deckPopupRect.anchorMin = deckPopupRect.anchorMax = new Vector2(.5f, 0f);
+        deckPopupRect.pivot = new Vector2(.5f, 0f);
+        deckPopupRect.sizeDelta = new Vector2(panelWidth, RowHeight);
+        deckPopupRect.anchoredPosition = new Vector2(0f, RowHeight + PopupGap);
+
         popup.SetActive(false);
+        deckPopup.SetActive(false);
+        RefreshDeckOptions();
         RefreshLabels();
     }
 
@@ -134,19 +171,97 @@ public sealed class AiQuickMatchSelector : MonoBehaviour
         root.SetActive(visible);
     }
 
-    public void Close() { if (popup != null) popup.SetActive(false); }
+    public void Close()
+    {
+        if (popup != null) popup.SetActive(false);
+        if (deckPopup != null) deckPopup.SetActive(false);
+    }
 
     private void Toggle()
     {
         if (owner == null || owner.IsRankMatch || owner.IsDoingMatch || popup == null) return;
-        popup.SetActive(!popup.activeSelf);
+        var open = !popup.activeSelf;
+        if (open) RefreshDeckOptions();
+        popup.SetActive(open);
+        if (!open && deckPopup != null) deckPopup.SetActive(false);
+    }
+
+    private void ToggleDeckMenu()
+    {
+        if (owner == null || owner.IsRankMatch || owner.IsDoingMatch || deckPopup == null) return;
+        var open = !deckPopup.activeSelf;
+        if (open) RefreshDeckOptions();
+        deckPopup.SetActive(open);
+    }
+
+    // Rebuilds the drop-down entries: the AI's own deck first, then every deck
+    // saved on the player's account. Also clamps a stale selection after decks
+    // are deleted or renamed in the deck editor.
+    private void RefreshDeckOptions()
+    {
+        if (deckPopup == null) return;
+        foreach (var row in deckRows)
+            if (row.Root != null) Destroy(row.Root);
+        deckRows.Clear();
+
+        var prefab = Resources.Load<GameObject>(LegacyButtonPrefab);
+        if (prefab == null) return;
+
+        var decks = owner == null ? null : owner.SavedDecks;
+        var count = (decks == null ? 0 : decks.Count) + 1;
+        if (selectedDeck >= (decks == null ? 0 : decks.Count)) selectedDeck = BuiltInDeck;
+
+        var rect = deckPopup.GetComponent<RectTransform>();
+        var width = rect.sizeDelta.x;
+        rect.sizeDelta = new Vector2(width, count * RowHeight);
+
+        for (var option = 0; option < count; option++)
+        {
+            var deckIndex = option - 1; // option 0 -> built-in AI deck
+            var button = MakeLegacyButton(prefab, deckPopup.transform, "AiQuickMatchDeck-" + option,
+                new Vector2(0f, option * RowHeight), RowHeight, width);
+            var label = button.GetComponentInChildren<Text>();
+            var current = deckIndex;
+            deckRows.Add(new DeckRow { DeckIndex = deckIndex, Label = label, Root = button });
+            button.GetComponent<Button>().onClick.AddListener(() => SelectDeck(current));
+        }
+        RefreshDeckLabels();
+    }
+
+    private void SelectDeck(int deckIndex)
+    {
+        selectedDeck = deckIndex;
+        if (deckPopup != null) deckPopup.SetActive(false);
+        RefreshLabels();
     }
 
     private void StartOpponent(Opponent opponent)
     {
         if (owner == null || owner.IsRankMatch || owner.IsDoingMatch) return;
         Close();
-        owner.StartAiQuickMatch(opponent.Password, forceAi: true);
+        owner.StartAiQuickMatch(BuildPassword(opponent), forceAi: true);
+    }
+
+    // "ai2" keeps the AI's built-in deck; "ai2@1" asks the server to build the AI
+    // from the player's second saved deck instead. ForcedAiPassword appends "#f".
+    private string BuildPassword(Opponent opponent)
+    {
+        if (selectedDeck < 0) return opponent.Password;
+        var decks = owner == null ? null : owner.SavedDecks;
+        if (decks == null || selectedDeck >= decks.Count) return opponent.Password;
+        return opponent.Password + "@" + selectedDeck.ToString();
+    }
+
+    private string CurrentDeckName()
+    {
+        var decks = owner == null ? null : owner.SavedDecks;
+        if (selectedDeck < 0 || decks == null || selectedDeck >= decks.Count)
+            return LocalizedLabel.Get("AiMatch_BuiltInDeck");
+        var name = decks[selectedDeck] == null ? null : decks[selectedDeck].Name;
+        if (string.IsNullOrEmpty(name)) return LocalizedLabel.Get("AiMatch_BuiltInDeck");
+        name = name.Trim();
+        if (name.Length > MaxDeckLabelChars) name = name.Substring(0, MaxDeckLabelChars) + "…";
+        return name;
     }
 
     private void OnEnable() { TextLocalization.LanguageChanged += RefreshLabels; RefreshLabels(); }
@@ -157,8 +272,26 @@ public sealed class AiQuickMatchSelector : MonoBehaviour
         // The trigger owns its own label key; MainMenu_PlayingvsAIText stays reserved
         // for the online-count HUD statistic.
         if (triggerLabel != null) triggerLabel.text = LocalizedLabel.Get("MainMenu_PlayVsAIButton");
+        if (deckLabel != null) deckLabel.text = LocalizedLabel.Get("AiMatch_DeckLabel", CurrentDeckName());
         foreach (var row in rows)
             if (row.Label != null)
                 row.Label.text = string.Format("AI {0} - {1}", row.Opponent.Index, LocalizedLabel.Get(row.Opponent.NameKey));
+        RefreshDeckLabels();
+    }
+
+    private void RefreshDeckLabels()
+    {
+        var decks = owner == null ? null : owner.SavedDecks;
+        foreach (var row in deckRows)
+        {
+            if (row.Label == null) continue;
+            var name = row.DeckIndex < 0
+                ? LocalizedLabel.Get("AiMatch_BuiltInDeck")
+                : (decks != null && row.DeckIndex < decks.Count && decks[row.DeckIndex] != null
+                    ? decks[row.DeckIndex].Name
+                    : LocalizedLabel.Get("AiMatch_BuiltInDeck"));
+            var mark = row.DeckIndex == selectedDeck ? "▶ " : "";
+            row.Label.text = mark + name;
+        }
     }
 }
