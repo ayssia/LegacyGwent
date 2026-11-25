@@ -100,15 +100,26 @@ namespace Cynthia.Card.Server
         //以密码的方式进行匹配
         public void PlayerJoin(ClientPlayer player, string password)
         {
+            // 本方法内两组 AI 密码分支(强制 AI / 普通密码匹配)共用:
+            // 按需用玩家指定的套牌覆盖 AI 的内置套牌。
+            AIPlayer MakeAi(AIPlayer ai, int? deckIndex)
+            {
+                ApplyRequestedDeck(ai, player, deckIndex);
+                return ai;
+            }
             //判断是否是特殊密码
             if (password.ToLower().EndsWith("#f") || password.ToLower().EndsWith("#"))
             {
-                switch (password.ToLower().Replace("#f", "").TrimEnd('#').Replace("special", ""))
+                var passwordKey = password.ToLower().Replace("#f", "").TrimEnd('#').Replace("special", "");
+                // 可选扩展: "ai2@1" 里的 "@1" 指定让 AI 使用玩家账号下第 2 副套牌(0 基索引)。
+                // 不带 "@" 时保持原行为, 使用 AI 内置套牌。
+                var requestedDeckIndex = ParseRequestedDeckIndex(ref passwordKey);
+                switch (passwordKey)
                 {
                     case "ai":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new GeraltNovaAI());
+                            room.AddPlayer(MakeAi(new GeraltNovaAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -117,7 +128,7 @@ namespace Cynthia.Card.Server
                     case "ldai":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new GeraltNovaAI());
+                            room.AddPlayer(MakeAi(new GeraltNovaAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -125,7 +136,7 @@ namespace Cynthia.Card.Server
                     case "ai1":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new SoldierTrainAI());
+                            room.AddPlayer(MakeAi(new SoldierTrainAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -134,7 +145,7 @@ namespace Cynthia.Card.Server
                     case "ldai1":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new SoldierTrainAI());
+                            room.AddPlayer(MakeAi(new SoldierTrainAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -142,7 +153,7 @@ namespace Cynthia.Card.Server
                     case "ai2":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new MillAI());
+                            room.AddPlayer(MakeAi(new MillAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -151,7 +162,7 @@ namespace Cynthia.Card.Server
                     case "ldai2":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new MillAI());
+                            room.AddPlayer(MakeAi(new MillAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -159,7 +170,7 @@ namespace Cynthia.Card.Server
                     case "ai3":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new AuberonKingAI());
+                            room.AddPlayer(MakeAi(new AuberonKingAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -168,7 +179,7 @@ namespace Cynthia.Card.Server
                     case "ldai3":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new AuberonKingAI());
+                            room.AddPlayer(MakeAi(new AuberonKingAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -176,7 +187,7 @@ namespace Cynthia.Card.Server
                     case "ai4":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new IronFalconAI());
+                            room.AddPlayer(MakeAi(new IronFalconAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -185,7 +196,7 @@ namespace Cynthia.Card.Server
                     case "ldai4":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new IronFalconAI());
+                            room.AddPlayer(MakeAi(new IronFalconAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -193,7 +204,7 @@ namespace Cynthia.Card.Server
                     case "ai5":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new ReaverHunterAI());
+                            room.AddPlayer(MakeAi(new ReaverHunterAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -202,7 +213,7 @@ namespace Cynthia.Card.Server
                     case "ldai5":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new ReaverHunterAI());
+                            room.AddPlayer(MakeAi(new ReaverHunterAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -233,12 +244,15 @@ namespace Cynthia.Card.Server
 
             else
             {
-                switch (password.ToLower().Replace("#f", "").TrimEnd('#').Replace("special", ""))
+                var passwordKey = password.ToLower().Replace("#f", "").TrimEnd('#').Replace("special", "");
+                // 这里同样支持 "ai2@1" 的套牌引用写法。
+                var requestedDeckIndex = ParseRequestedDeckIndex(ref passwordKey);
+                switch (passwordKey)
                 {
                     case "ai":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new GeraltNovaAI());
+                            room.AddPlayer(MakeAi(new GeraltNovaAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -247,7 +261,7 @@ namespace Cynthia.Card.Server
                     case "ldai":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new GeraltNovaAI());
+                            room.AddPlayer(MakeAi(new GeraltNovaAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -255,7 +269,7 @@ namespace Cynthia.Card.Server
                     case "ai1":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new SoldierTrainAI());
+                            room.AddPlayer(MakeAi(new SoldierTrainAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -264,7 +278,7 @@ namespace Cynthia.Card.Server
                     case "ldai1":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new SoldierTrainAI());
+                            room.AddPlayer(MakeAi(new SoldierTrainAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -272,7 +286,7 @@ namespace Cynthia.Card.Server
                     case "ai2":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new MillAI());
+                            room.AddPlayer(MakeAi(new MillAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -281,7 +295,7 @@ namespace Cynthia.Card.Server
                     case "ldai2":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new MillAI());
+                            room.AddPlayer(MakeAi(new MillAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -289,7 +303,7 @@ namespace Cynthia.Card.Server
                     case "ai3":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new AuberonKingAI());
+                            room.AddPlayer(MakeAi(new AuberonKingAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -298,7 +312,7 @@ namespace Cynthia.Card.Server
                     case "ldai3":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new AuberonKingAI());
+                            room.AddPlayer(MakeAi(new AuberonKingAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -306,7 +320,7 @@ namespace Cynthia.Card.Server
                     case "ai4":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new IronFalconAI());
+                            room.AddPlayer(MakeAi(new IronFalconAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -315,7 +329,7 @@ namespace Cynthia.Card.Server
                     case "ldai4":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new IronFalconAI());
+                            room.AddPlayer(MakeAi(new IronFalconAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -323,7 +337,7 @@ namespace Cynthia.Card.Server
                     case "ai5":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new ReaverHunterAI());
+                            room.AddPlayer(MakeAi(new ReaverHunterAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -332,7 +346,7 @@ namespace Cynthia.Card.Server
                     case "ldai5":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(new ReaverHunterAI());
+                            room.AddPlayer(MakeAi(new ReaverHunterAI(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -506,6 +520,58 @@ namespace Cynthia.Card.Server
                 }
             }
             return true;
+        }
+
+        /// <summary>
+        /// 从密码键里取出可选的 "@N" 套牌序号, 并把 "@N" 从键中剥离。
+        /// "ai2@1" -> 键变成 "ai2" 并返回 1; "ai2" -> 键不变, 返回 null。
+        /// </summary>
+        private static int? ParseRequestedDeckIndex(ref string passwordKey)
+        {
+            var at = passwordKey.IndexOf('@');
+            if (at < 0) return null;
+            var raw = passwordKey.Substring(at + 1).Trim();
+            passwordKey = passwordKey.Substring(0, at).Trim();
+            return int.TryParse(raw, out var index) ? index : (int?)null;
+        }
+
+        /// <summary>
+        /// 让 AI 使用玩家账号下指定序号的套牌。序号为空或越界时保持 AI 内置套牌。
+        /// </summary>
+        private static void ApplyRequestedDeck(AIPlayer ai, ClientPlayer player, int? deckIndex)
+        {
+            if (ai == null || !deckIndex.HasValue) return;
+            var decks = player?.CurrentUser?.Decks;
+            if (decks == null || decks.Count == 0)
+            {
+                NLog.LogManager.GetCurrentClassLogger().Warn(
+                    "AI deck request ignored: the player has no saved decks.");
+                return;
+            }
+            var index = deckIndex.Value;
+            if (index < 0 || index >= decks.Count)
+            {
+                NLog.LogManager.GetCurrentClassLogger().Warn(
+                    "AI deck index {0} is out of range 0..{1}; falling back to the built-in AI deck.",
+                    index, decks.Count - 1);
+                return;
+            }
+            var saved = decks[index];
+            if (saved == null || saved.Deck == null || string.IsNullOrEmpty(saved.Leader)) return;
+            // 用副本而不是引用, 避免对局期间的任何改动回流到玩家存档。
+            ai.Deck = new DeckModel
+            {
+                Id = saved.Id,
+                Name = saved.Name,
+                Leader = saved.Leader,
+                Deck = saved.Deck.ToList(),
+                PremiumCards = saved.PremiumCards == null
+                    ? null : new Dictionary<string, int>(saved.PremiumCards),
+                PremiumLeader = saved.PremiumLeader,
+            };
+            NLog.LogManager.GetCurrentClassLogger().Info(
+                "AI {0} now plays the player's deck '{1}' ({2} cards, index {3}).",
+                ai.PlayerName, saved.Name, ai.Deck.Deck.Count, index);
         }
     }
 }
