@@ -90,6 +90,8 @@
         "MainMenu_PlayVsAIButton": "Graj przeciw SI",
         "AiMatch_DeckLabel": "Talia SI: {0}",
         "AiMatch_BuiltInDeck": "Wbudowana talia SI",
+        "AiMatch_OpponentLabel": "Przeciwnik AI: {0}",
+        "AiMatch_NoDeck": "Brak dostępnej talii",
         "MainMenu_PlayingCasualText": "Graczy:",
         "MainMenu_PlayingRankText": "Graczy:",
         "MainMenu_CasualFlagText": "Przeciwnik Znaleziony",

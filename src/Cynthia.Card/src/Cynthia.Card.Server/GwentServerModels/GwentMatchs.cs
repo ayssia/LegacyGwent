@@ -100,20 +100,22 @@ namespace Cynthia.Card.Server
         //以密码的方式进行匹配
         public void PlayerJoin(ClientPlayer player, string password)
         {
-            // 本方法内两组 AI 密码分支(强制 AI / 普通密码匹配)共用:
-            // 按需用玩家指定的套牌覆盖 AI 的内置套牌。
+            // 两组 AI 密码分支(强制 AI / 普通密码匹配)共用:
+            // 一律给 AI 套上玩家自己的套牌(五套内置套牌已下线, 见 ApplyAiDeck)。
             AIPlayer MakeAi(AIPlayer ai, int? deckIndex)
             {
-                ApplyRequestedDeck(ai, player, deckIndex);
+                ApplyAiDeck(ai, player, deckIndex);
                 return ai;
             }
             //判断是否是特殊密码
             if (password.ToLower().EndsWith("#f") || password.ToLower().EndsWith("#"))
             {
                 var passwordKey = password.ToLower().Replace("#f", "").TrimEnd('#').Replace("special", "");
-                // 可选扩展: "ai2@1" 里的 "@1" 指定让 AI 使用玩家账号下第 2 副套牌(0 基索引)。
-                // 不带 "@" 时保持原行为, 使用 AI 内置套牌。
+                // "ai@1" 里的 "@1" 指定让 AI 使用玩家账号下第 2 副套牌(0 基索引);
+                // 不带 "@" 时服务端回落到玩家本次出战的套牌。
                 var requestedDeckIndex = ParseRequestedDeckIndex(ref passwordKey);
+                // AI 人格(ai1..ai5)暂时下线, 旧密码收敛到基础 AI。
+                passwordKey = NormalizeShelvedAiKey(passwordKey);
                 switch (passwordKey)
                 {
                     case "ai":
@@ -133,6 +135,9 @@ namespace Cynthia.Card.Server
                             StartGame(room, true);
                             return;
                         }
+                    /*
+                    // 以下五个 AI 人格(各自固定套牌)暂时下线: 旧密码已在上面统一收敛到基础 AI,
+                    // 内置套牌不再使用。恢复时删掉这对注释符, 并删除 NormalizeShelvedAiKey 的收敛即可。
                     case "ai1":
                         {
                             var room = new GwentRoom(player, password);
@@ -218,6 +223,7 @@ namespace Cynthia.Card.Server
                             StartGame(room, true);
                             return;
                         }
+                    */
                     default:
                         break;
                 }
@@ -245,8 +251,10 @@ namespace Cynthia.Card.Server
             else
             {
                 var passwordKey = password.ToLower().Replace("#f", "").TrimEnd('#').Replace("special", "");
-                // 这里同样支持 "ai2@1" 的套牌引用写法。
+                // 这里同样支持 "ai@1" 的套牌引用写法。
                 var requestedDeckIndex = ParseRequestedDeckIndex(ref passwordKey);
+                // AI 人格(ai1..ai5)暂时下线, 旧密码收敛到基础 AI。
+                passwordKey = NormalizeShelvedAiKey(passwordKey);
                 switch (passwordKey)
                 {
                     case "ai":
@@ -266,6 +274,9 @@ namespace Cynthia.Card.Server
                             StartGame(room, true);
                             return;
                         }
+                    /*
+                    // 以下五个 AI 人格(各自固定套牌)暂时下线: 旧密码已在上面统一收敛到基础 AI,
+                    // 内置套牌不再使用。恢复时删掉这对注释符, 并删除 NormalizeShelvedAiKey 的收敛即可。
                     case "ai1":
                         {
                             var room = new GwentRoom(player, password);
@@ -351,6 +362,7 @@ namespace Cynthia.Card.Server
                             StartGame(room, true);
                             return;
                         }
+                    */
                     default:
                         break;
                 }
@@ -536,42 +548,86 @@ namespace Cynthia.Card.Server
         }
 
         /// <summary>
-        /// 让 AI 使用玩家账号下指定序号的套牌。序号为空或越界时保持 AI 内置套牌。
+        /// AI 人格(ai1..ai5 及各自的固定套牌)暂时下线: 旧密码统一收敛到基础 AI 的密码,
+        /// 避免旧客户端拿着旧密码卡在"密码匹配"状态。
+        /// 原映射: ai1=SoldierTrainAI(新兵训练), ai2=MillAI(阿瓦拉克),
+        /// ai3=AuberonKingAI(奥贝伦王), ai4=IronFalconAI(铁隼佣兵团), ai5=ReaverHunterAI(猎龙人)。
+        /// 各子类与其内置套牌代码原样保留, 恢复时把 switch 里的分支放开、并删掉这里的收敛即可。
         /// </summary>
-        private static void ApplyRequestedDeck(AIPlayer ai, ClientPlayer player, int? deckIndex)
+        private static string NormalizeShelvedAiKey(string passwordKey)
         {
-            if (ai == null || !deckIndex.HasValue) return;
+            switch (passwordKey)
+            {
+                case "ai1":
+                case "ai2":
+                case "ai3":
+                case "ai4":
+                case "ai5":
+                    return "ai";
+                case "ai1ld":
+                case "ai2ld":
+                case "ai3ld":
+                case "ai4ld":
+                case "ai5ld":
+                case "ldai1":
+                case "ldai2":
+                case "ldai3":
+                case "ldai4":
+                case "ldai5":
+                    return "aild";
+                default:
+                    return passwordKey;
+            }
+        }
+
+        /// <summary>
+        /// 给 AI 换上一副玩家自己的套牌。优先用客户端在密码里指定的序号("ai@M"),
+        /// 其次是玩家本次出战的套牌(镜像对局), 再次是账号下第一副可用套牌。
+        /// 五套内置套牌已下线, 只有在玩家没有任何可用套牌时才留着 AI 自带牌组兜底。
+        /// </summary>
+        private static void ApplyAiDeck(AIPlayer ai, ClientPlayer player, int? deckIndex)
+        {
+            if (ai == null) return;
             var decks = player?.CurrentUser?.Decks;
-            if (decks == null || decks.Count == 0)
+            DeckModel source = null;
+            var origin = "none";
+            if (deckIndex.HasValue && decks != null && deckIndex.Value >= 0 && deckIndex.Value < decks.Count)
+            {
+                source = decks[deckIndex.Value];
+                origin = "requested index " + deckIndex.Value;
+            }
+            if ((source == null || source.Deck == null) && player?.Deck != null)
+            {
+                source = player.Deck;
+                origin = "the player's match deck";
+            }
+            if (source == null && decks != null)
+            {
+                source = decks.FirstOrDefault(x => x != null && !string.IsNullOrEmpty(x.Leader));
+                origin = "the first saved deck";
+            }
+            if (source == null || source.Deck == null || string.IsNullOrEmpty(source.Leader))
             {
                 NLog.LogManager.GetCurrentClassLogger().Warn(
-                    "AI deck request ignored: the player has no saved decks.");
+                    "AI deck override skipped: the player has no usable deck, keeping the built-in AI deck.");
                 return;
             }
-            var index = deckIndex.Value;
-            if (index < 0 || index >= decks.Count)
-            {
-                NLog.LogManager.GetCurrentClassLogger().Warn(
-                    "AI deck index {0} is out of range 0..{1}; falling back to the built-in AI deck.",
-                    index, decks.Count - 1);
-                return;
-            }
-            var saved = decks[index];
-            if (saved == null || saved.Deck == null || string.IsNullOrEmpty(saved.Leader)) return;
-            // 用副本而不是引用, 避免对局期间的任何改动回流到玩家存档。
+            // 用副本而不是引用: 对局中抽牌/弃牌都会改列表, 不能让它回流到玩家存档或
+            // 玩家自己那份出战套牌。玩家出战套牌在 Match() 里已经过 CardInventory 校验,
+            // 这里连 PremiumCards 一起拷过来即可。
             ai.Deck = new DeckModel
             {
-                Id = saved.Id,
-                Name = saved.Name,
-                Leader = saved.Leader,
-                Deck = saved.Deck.ToList(),
-                PremiumCards = saved.PremiumCards == null
-                    ? null : new Dictionary<string, int>(saved.PremiumCards),
-                PremiumLeader = saved.PremiumLeader,
+                Id = source.Id,
+                Name = source.Name,
+                Leader = source.Leader,
+                Deck = source.Deck.ToList(),
+                PremiumCards = source.PremiumCards == null
+                    ? null : new Dictionary<string, int>(source.PremiumCards),
+                PremiumLeader = source.PremiumLeader,
             };
             NLog.LogManager.GetCurrentClassLogger().Info(
-                "AI {0} now plays the player's deck '{1}' ({2} cards, index {3}).",
-                ai.PlayerName, saved.Name, ai.Deck.Deck.Count, index);
+                "AI {0} plays '{1}' ({2} cards, deck source: {3}).",
+                ai.PlayerName, ai.Deck.Name, ai.Deck.Deck.Count, origin);
         }
     }
 }

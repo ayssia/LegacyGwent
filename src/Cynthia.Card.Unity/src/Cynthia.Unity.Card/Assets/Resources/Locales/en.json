@@ -90,6 +90,8 @@
         "MainMenu_PlayVsAIButton": "Play vs AI",
         "AiMatch_DeckLabel": "AI deck: {0}",
         "AiMatch_BuiltInDeck": "AI built-in deck",
+        "AiMatch_OpponentLabel": "AI opponent: {0}",
+        "AiMatch_NoDeck": "No deck available",
         "MainMenu_PlayingCasualText": "Playing:",
         "MainMenu_PlayingRankText": "Playing:",
         "MainMenu_CasualFlagText": "Opponent Found",

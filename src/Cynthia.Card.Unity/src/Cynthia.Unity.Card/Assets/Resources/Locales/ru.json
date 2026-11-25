@@ -90,6 +90,8 @@
         "MainMenu_PlayVsAIButton": "Играть против ИИ",
         "AiMatch_DeckLabel": "Колода ИИ: {0}",
         "AiMatch_BuiltInDeck": "Встроенная колода ИИ",
+        "AiMatch_OpponentLabel": "ИИ-противник: {0}",
+        "AiMatch_NoDeck": "Нет доступной колоды",
         "MainMenu_PlayingCasualText": "Играют:",
         "MainMenu_PlayingRankText": "Играют:",
         "MainMenu_CasualFlagText": "Соперник найден",

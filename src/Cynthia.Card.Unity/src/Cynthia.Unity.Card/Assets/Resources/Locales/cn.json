@@ -90,6 +90,8 @@
         "MainMenu_PlayVsAIButton": "与 AI 对战",
         "AiMatch_DeckLabel": "AI 套牌：{0}",
         "AiMatch_BuiltInDeck": "AI 内置套牌",
+        "AiMatch_OpponentLabel": "AI 对手：{0}",
+        "AiMatch_NoDeck": "无可用套牌",
         "MainMenu_PlayingCasualText": "正在对战:",
         "MainMenu_PlayingRankText": "正在对战:",
         "MainMenu_CasualFlagText": "已找到对手",
