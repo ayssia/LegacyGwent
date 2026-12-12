@@ -235,6 +235,15 @@ namespace Cynthia.Card
             if (!info.Source.RowPosition.IsOnRow())
             {
                 card = info.Card;
+                if (card == null)
+                {
+                    var sourceRow = GetRow(info.Source.RowPosition);
+                    if (sourceRow != null &&
+                        info.Source.CardIndex >= 0 && info.Source.CardIndex < sourceRow.Count)
+                    {
+                        card = sourceRow[info.Source.CardIndex];
+                    }
+                }
             }
             else
             {
@@ -245,7 +254,11 @@ namespace Cynthia.Card
             if (info.Target.RowPosition.IsOnRow())
             {
                 var targetRow = GetRow(info.Target.RowPosition);
-                targetRow.Insert(info.Target.CardIndex, card);
+                if (targetRow == null || card == null) return;
+                var index = info.Target.CardIndex;
+                if (index < 0) index = 0;
+                if (index > targetRow.Count) index = targetRow.Count;
+                targetRow.Insert(index, card);
             }
         }
 

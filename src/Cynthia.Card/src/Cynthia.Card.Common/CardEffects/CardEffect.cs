@@ -354,6 +354,7 @@ namespace Cynthia.Card
             var stayPlayer = isSpying ? AnotherPlayer : Card.PlayerIndex;
             for (var i = 0; i < count; i++)
             {
+                if (Game.PlayersStay[stayPlayer].Count == 0) break;
                 if (Game.PlayersStay[stayPlayer][0].CardInfo().CardType == CardType.Special)
                 {
                     await Game.PlayersStay[stayPlayer][0].Effect.CardUse();

@@ -344,9 +344,9 @@ namespace Cynthia.Card
             Concat(part.EnemyHandCards.Select(x => new CardLocation() { CardIndex = x, RowPosition = RowPosition.EnemyHand })).
             Concat(part.EnemyStayCards.Select(x => new CardLocation() { CardIndex = x, RowPosition = RowPosition.EnemyStay }));
             if (part.IsSelectMyLeader)
-                locations.Append(new CardLocation() { CardIndex = 0, RowPosition = RowPosition.MyLeader });
+                locations = locations.Append(new CardLocation() { CardIndex = 0, RowPosition = RowPosition.MyLeader });
             if (part.IsSelectEnemyLeader)
-                locations.Append(new CardLocation() { CardIndex = 0, RowPosition = RowPosition.EnemyLeader });
+                locations = locations.Append(new CardLocation() { CardIndex = 0, RowPosition = RowPosition.EnemyLeader });
             return locations;
         }
     }

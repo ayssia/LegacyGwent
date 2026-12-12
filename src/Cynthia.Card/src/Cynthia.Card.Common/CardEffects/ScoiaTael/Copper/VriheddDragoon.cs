@@ -21,9 +21,9 @@ namespace Cynthia.Card
             var cards = Game.PlayersHandCard[Card.PlayerIndex];
             var list = cards.Where(x =>
                 x.CardInfo().CardType == CardType.Unit && x.CardInfo().CardUseInfo == CardUseInfo.MyRow).ToList();
-            if (!list.Any()) return;
+            if (list.Count == 0) return;
 
-            var card = list.Mess().First();
+            var card = list[RNG.Next(list.Count)];
 
             await card.Effect.Boost(boost, Card);
 

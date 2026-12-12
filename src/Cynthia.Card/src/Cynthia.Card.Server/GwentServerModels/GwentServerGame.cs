@@ -42,6 +42,7 @@ namespace Cynthia.Card.Server
         public GameRow[][] GameRowEffect { get; set; } = new GameRow[2][];//玩家天气效果
         public IList<GameCard>[] PlayersCemetery { get; set; } = new IList<GameCard>[2];//玩家墓地/
         public IList<GameCard>[] PlayersStay { get; set; } = new IList<GameCard>[2];//玩家悬牌
+        public GameCard LastRevealedTarget { get; set; }
         public Faction[] PlayersFaction { get; set; } = new Faction[2];//玩家们的势力
         public bool[] IsPlayersPass { get; set; } = new bool[2] { false, false };
         public bool[] IsPlayersMulligan { get; set; } = new bool[2] { false, false };
@@ -1805,11 +1806,11 @@ namespace Cynthia.Card.Server
         {
         }
 
-        public GwentServerGame(Player player1, Player player2, Action<GameResult> gameResultEvent, bool isSpecial = false) : this(player1, player2, new GwentCardDataService(), gameResultEvent, isSpecial)
+        public GwentServerGame(Player player1, Player player2, Action<GameResult> gameResultEvent, bool isSpecial = false, int? randomSeed = null) : this(player1, player2, new GwentCardDataService(), gameResultEvent, isSpecial, null, randomSeed)
         {
         }
 
-        public GwentServerGame(Player player1, Player player2, GwentCardDataService gwentCardTypeService, Action<GameResult> gameResultEvent, bool isSpecial = false, string matchId = null)
+        public GwentServerGame(Player player1, Player player2, GwentCardDataService gwentCardTypeService, Action<GameResult> gameResultEvent, bool isSpecial = false, string matchId = null, int? randomSeed = null)
         {
             dailyMatchId = string.IsNullOrWhiteSpace(matchId) ? Guid.NewGuid().ToString("N") : matchId;
             Random rnd = new Random();
@@ -1822,7 +1823,7 @@ namespace Cynthia.Card.Server
             }
             GameResultEvent = gameResultEvent;
             _gwentCardTypeService = gwentCardTypeService;
-            _randomSeed = (int)DateTime.UtcNow.Ticks;
+            _randomSeed = randomSeed ?? (int)DateTime.UtcNow.Ticks;
             RNG = new Random(_randomSeed);
             PlayerBaseDeck[Player1Index] = player1.Deck.ToGameDeck();
             PlayerBaseDeck[Player2Index] = player2.Deck.ToGameDeck();
@@ -1974,6 +1975,8 @@ namespace Cynthia.Card.Server
         }
         public async Task<GameCard> CreateCard(string cardId, int playerIndex, CardLocation position, bool sendEvent, Action<CardStatus> setting = null, GameCard source = null)
         {
+            if (position == null)
+                return null;
             //定位到这一排
             var row = RowToList(playerIndex, position.RowPosition);
             if (position.RowPosition.IsOnPlace() && row.Count >= RowMaxCount)

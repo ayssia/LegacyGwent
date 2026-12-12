@@ -27,6 +27,7 @@ namespace Cynthia.Card
         IList<GameCard>[][] PlayersPlace { get; set; }//玩家场地/
         IList<GameCard>[] PlayersCemetery { get; set; }//玩家墓地/
         IList<GameCard>[] PlayersStay { get; set; }//玩家悬牌
+        GameCard LastRevealedTarget { get; set; }
         // RowStatus[][] GameRowStatus { get; set; }//玩家天气
         GameRow[][] GameRowEffect { get; set; }//每排的特效
         Faction[] PlayersFaction { get; set; }//玩家们的势力

@@ -8,12 +8,11 @@ namespace Cynthia.Card
     public class ImperialGolem : CardEffect, IHandlesEvent<AfterCardReveal>
     {//每当己方揭示1张对方手牌，便从牌组召唤1张同名牌。
         public ImperialGolem(GameCard card) : base(card) { }
-        private static GameCard temp;
 
         public async Task HandleEvent(AfterCardReveal @event)
         {
-            if (Card.Status.CardRow != RowPosition.MyDeck || temp == @event.Target || @event.Target.PlayerIndex == Card.PlayerIndex || @event.Source == null || @event.Source.PlayerIndex != Card.PlayerIndex) return;
-            temp = @event.Target;
+            if (Card.Status.CardRow != RowPosition.MyDeck || Game.LastRevealedTarget == @event.Target || @event.Target.PlayerIndex == Card.PlayerIndex || @event.Source == null || @event.Source.PlayerIndex != Card.PlayerIndex) return;
+            Game.LastRevealedTarget = @event.Target;
             await Card.Effect.Summon(Game.GetRandomCanPlayLocation(Card.PlayerIndex, true), @event.Target);//(Game.GetRandomCanPlayLocation(Card.PlayerIndex));
         }
     }
