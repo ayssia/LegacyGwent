@@ -1431,7 +1431,7 @@ namespace Cynthia.Card.Server
         {
             var myPlayerIndex = (player == TwoPlayer.Player1 ? Player1Index : Player2Index);
             var enemyPlayerIndex = (player == TwoPlayer.Player1 ? Player2Index : Player1Index);
-            Console.WriteLine("Getallinfo");
+            // Console.WriteLine("Getallinfo");
             // if a player has no avatar, title or border, display the default ones to avoid errors
             if (Players[enemyPlayerIndex].CurrentAvatar == null) { Players[enemyPlayerIndex].CurrentAvatar = "NoAvatar"; }
             if (Players[myPlayerIndex].CurrentAvatar == null) { Players[myPlayerIndex].CurrentAvatar = "NoAvatar"; }
@@ -1486,7 +1486,7 @@ namespace Cynthia.Card.Server
         // Get game info for spectators - shows both players' hands fully visible
         public GameInfomation GetAllInfoForSpectator()
         {
-            Console.WriteLine("GetAllInfoForSpectator");
+            // Console.WriteLine("GetAllInfoForSpectator");
             // if a player has no avatar, title or border, display the default ones to avoid errors
             if (Players[Player2Index].CurrentAvatar == null) { Players[Player2Index].CurrentAvatar = "NoAvatar"; }
             if (Players[Player1Index].CurrentAvatar == null) { Players[Player1Index].CurrentAvatar = "NoAvatar"; }

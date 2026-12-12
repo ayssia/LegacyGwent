@@ -121,7 +121,7 @@ namespace Cynthia.Card.Server
                     case "ai":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(MakeAi(new GeraltNovaAI(), requestedDeckIndex));
+                            room.AddPlayer(MakeAi(NeuralAIPlayer.CreateOrFallback(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -130,7 +130,7 @@ namespace Cynthia.Card.Server
                     case "ldai":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(MakeAi(new GeraltNovaAI(), requestedDeckIndex));
+                            room.AddPlayer(MakeAi(NeuralAIPlayer.CreateOrFallback(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
@@ -260,7 +260,7 @@ namespace Cynthia.Card.Server
                     case "ai":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(MakeAi(new GeraltNovaAI(), requestedDeckIndex));
+                            room.AddPlayer(MakeAi(NeuralAIPlayer.CreateOrFallback(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room);
                             return;
@@ -269,7 +269,7 @@ namespace Cynthia.Card.Server
                     case "ldai":
                         {
                             var room = new GwentRoom(player, password);
-                            room.AddPlayer(MakeAi(new GeraltNovaAI(), requestedDeckIndex));
+                            room.AddPlayer(MakeAi(NeuralAIPlayer.CreateOrFallback(), requestedDeckIndex));
                             GwentRooms.Add(room);
                             StartGame(room, true);
                             return;
