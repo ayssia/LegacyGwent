@@ -14,18 +14,10 @@ public static class AiQuickMatchVerification
     {
         Require(Resources.Load<GameObject>("Prefab/GwentButton") != null,
             "AI quick match must use the extracted old-client GwentButton prefab.");
-        Require(AiQuickMatchSelector.Opponents.Count == 6, "Expected exactly AI 0 through AI 5.");
-
-        for (var index = 0; index < 6; index++)
-        {
-            var opponent = AiQuickMatchSelector.Opponents[index];
-            var expected = index == 0 ? "ai" : "ai" + index;
-            Require(opponent.Index == index, "AI slots are out of order.");
-            Require(opponent.Password == expected, "Wrong password for AI " + index);
-            Require(opponent.NameKey == "ai" + index + "_name", "Wrong localized name key for AI " + index);
-            Require(MatchInfo.ForcedAiPassword(opponent.Password) == expected + "#f",
-                "AI " + index + " does not route to its forced-match password.");
-        }
+        Require(MatchInfo.ForcedAiPassword("ai") == "ai#f",
+            "Default AI does not route to its forced-match password.");
+        Require(MatchInfo.ForcedAiPassword("ai@0") == "ai@0#f",
+            "Deck-selected AI does not route to its forced-match password.");
 
         foreach (var language in Languages)
         {
@@ -33,17 +25,16 @@ public static class AiQuickMatchVerification
             var streaming = Path.Combine(Application.dataPath, "StreamingFile", "Locales", language + ".json");
             VerifyPack(File.ReadAllText(streaming), language + " streaming");
         }
-        Debug.Log("AI quick-match verification passed: six forced routes, legacy button prefab, and all localized AI names.");
+        Debug.Log("AI quick-match verification passed: direct AI deck selector, legacy button prefab, and localized labels.");
     }
 
     private static void VerifyPack(string text, string source)
     {
         var menu = (JObject)JObject.Parse(text.TrimStart('\uFEFF'))["MenuLocales"];
-        Require(menu != null && !string.IsNullOrWhiteSpace((string)menu["MainMenu_PlayVsAIButton"]),
-            source + " is missing the AI selector button label.");
-        for (var index = 0; index < 6; index++)
-            Require(!string.IsNullOrWhiteSpace((string)menu["ai" + index + "_name"]),
-                source + " is missing the name for AI " + index);
+        Require(menu != null && !string.IsNullOrWhiteSpace((string)menu["AiMatch_DeckLabel"]),
+            source + " is missing the AI deck selector label.");
+        Require(!string.IsNullOrWhiteSpace((string)menu["MatchmakingMenu_PlayButton"]),
+            source + " is missing the start-match button label.");
     }
 
     private static void Require(bool condition, string message)

@@ -53,10 +53,17 @@ namespace Assets.Script.Localization
             var loadedLocale = ResourceHandler.LoadResource(ChosenLanguage.Filename);
             // Downloaded language packs can predate UI shipped with this client.
             var bundled = new LocalizationResourceHandler("Locales").LoadResource(ChosenLanguage.Filename);
+            var streaming = new TextLocalizationFileHandler("Locales").LoadResource(ChosenLanguage.Filename);
             Texts = new Dictionary<string, string>(bundled?.MenuLocales ?? loadedLocale.MenuLocales);
             CardTexts = new Dictionary<string, CardLocale>(bundled?.CardLocales ?? loadedLocale.CardLocales);
-            foreach (var entry in loadedLocale.MenuLocales) Texts[entry.Key] = entry.Value;
-            foreach (var entry in loadedLocale.CardLocales) CardTexts[entry.Key] = entry.Value;
+            if (loadedLocale?.MenuLocales != null)
+                foreach (var entry in loadedLocale.MenuLocales) Texts[entry.Key] = entry.Value;
+            if (loadedLocale?.CardLocales != null)
+                foreach (var entry in loadedLocale.CardLocales) CardTexts[entry.Key] = entry.Value;
+            if (streaming?.MenuLocales != null)
+                foreach (var entry in streaming.MenuLocales) Texts[entry.Key] = entry.Value;
+            if (streaming?.CardLocales != null)
+                foreach (var entry in streaming.CardLocales) CardTexts[entry.Key] = entry.Value;
             if (notify) LanguageChanged?.Invoke();
 
             return index;

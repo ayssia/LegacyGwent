@@ -104,10 +104,11 @@ public class MatchInfo : MonoBehaviour
         else
         {
             MainMenu_MatchTitle.text = _translator.GetText("MainMenu_MatchTitle");
-            MatchPasswordObject.SetActive(true);
+            MatchPasswordObject.SetActive(false);
             BlacklistObject.SetActive(true);
         }
         SetAiSelectorVisible(!IsRankMatch);
+        if (!IsRankMatch) _aiSelector?.RefreshDeckOptions();
     }
     public void NormalMatchMenuClick()
     {
@@ -161,18 +162,23 @@ public class MatchInfo : MonoBehaviour
         SetAiSelectorVisible(!IsRankMatch);
     }
 
-    public void MatchButtonClick()/////点击匹配按钮的话
+    public void MatchButtonClick()/////点击开始对局按钮
     {
+        if (!IsRankMatch && !IsDoingMatch && _aiSelector != null)
+        {
+            _aiSelector.Close();
+            StartAiQuickMatch(_aiSelector.BuildSelectedPassword(), forceAi: true);
+            return;
+        }
         RunMatch(null);
     }
 
-    // Used by the AI quick-match selector. forceAi appends the server's "#f"
-    // suffix so the chosen AI is faced immediately instead of waiting for a human.
+    // Used by the AI deck selector. forceAi appends the server's "#f"
+    // suffix so the AI match starts immediately with the chosen AI deck.
     public void StartAiQuickMatch(string password, bool forceAi)
     {
         if (string.IsNullOrEmpty(password)) return;
         var effective = forceAi ? ForcedAiPassword(password) : password;
-        if (MatchPassword != null) MatchPassword.text = effective;
         RunMatch(effective);
     }
 
@@ -210,7 +216,7 @@ public class MatchInfo : MonoBehaviour
             }
             //否则以乱斗卡组匹配(目前不关注匹配结果)
             else
-                _ = _client.NewMatchOfPassword(CurrentDeckId, "special" + MatchPassword.text, usingBlacklist);
+                _ = _client.NewMatchOfPassword(CurrentDeckId, "special" + (passwordOverride ?? MatchPassword.text), usingBlacklist);
 
 
 
@@ -255,7 +261,7 @@ public class MatchInfo : MonoBehaviour
     }
     public void SwitchDeckOpen()
     {
-        _aiSelector?.Close();
+        SetAiSelectorVisible(false);
         ReturnButton.SetActive(false);
         SwitchButton.SetActive(false);
         MatchButton.SetActive(false);
@@ -272,6 +278,7 @@ public class MatchInfo : MonoBehaviour
         CloseButton.SetActive(false);
         CardsScrollbar.GetComponent<Scrollbar>().value = 1;
         DeckNameBackground.gameObject.SetActive(true);
+        SetAiSelectorVisible(!IsRankMatch && !IsDoingMatch);
     }
     public void SwitchDeckClose()
     {
@@ -291,6 +298,7 @@ public class MatchInfo : MonoBehaviour
         _client.ClientState = ClientState.Standby;
         RecordStatus.isOn = PlayerPrefs.GetInt("RecordBlacklist", 0) != 0;
         BlacklistMessage.text = _translator.GetText("MatchmakingMenu_BlacklistCheckbox");
+        if (MatchPasswordObject != null) MatchPasswordObject.SetActive(false);
         _aiSelector = AiQuickMatchSelector.Attach(this);
         SetAiSelectorVisible(!IsRankMatch && !IsDoingMatch);
     }
@@ -384,6 +392,7 @@ public class MatchInfo : MonoBehaviour
         //////////////////////////////////////////////////
         var height = ((41.5f + 3f) * CardsContext.childCount) + 8f + 38f;
         CardsContext.gameObject.GetComponent<RectTransform>().sizeDelta = new Vector2(GetComponent<RectTransform>().sizeDelta.x, height);
+        _aiSelector?.SyncSelection();
     }
     public int GetFactionIndex(Faction faction)
     {
