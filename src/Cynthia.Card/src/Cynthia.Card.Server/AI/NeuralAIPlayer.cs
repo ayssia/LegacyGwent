@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Alsein.Extensions;
 using Cynthia.Card.AI;
@@ -12,11 +14,12 @@ using NLog;
 namespace Cynthia.Card.Server
 {
     /// <summary>
-    /// Live fair Neural AI opponent backed by the trained Transformer ONNX model.
+    /// Live fair Neural AI opponent backed by the trained Transformer ONNX model,
+    /// enhanced with strictly fair determinized lookahead search (S2: M0 + 2-ply + R3 exact endgame).
     /// Uses strictly player-visible ClientGameData across all 6 Gwent decision types,
     /// with automatic model hot-reload and graceful fallback to GeraltNovaAI.
     /// </summary>
-    public sealed class NeuralAIPlayer : AIPlayer
+    public sealed partial class NeuralAIPlayer : AIPlayer
     {
         private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
         private static readonly object SessionLock = new object();
@@ -43,6 +46,13 @@ namespace Cynthia.Card.Server
 
         private readonly InferenceSession _session;
         private readonly int _decisionDelayMs;
+        private readonly SearchMode _searchMode;
+        private readonly RolloutState _rollout;
+        private readonly int _rolloutSeatId;
+        private readonly Faction? _forcedMyFaction;
+        private readonly Faction? _forcedEnemyFaction;
+        private GwentServerGame _liveGame;
+        private long _searchSeq;
         private int _smallRound = 1;
         private int _turnInRound = 0;
         private int _mulliganRemaining = 0;
@@ -54,7 +64,34 @@ namespace Cynthia.Card.Server
             _session = session;
             var delayEnv = Environment.GetEnvironmentVariable("GWENT_AI_DELAY_MS");
             _decisionDelayMs = int.TryParse(delayEnv, out var ms) ? Math.Clamp(ms, 0, 3000) : 350;
+            _searchMode = ParseSearchMode(Environment.GetEnvironmentVariable("GWENT_AI_SEARCH"));
         }
+
+        private NeuralAIPlayer(
+            InferenceSession session,
+            RolloutState rollout,
+            int seatId,
+            Faction myFaction,
+            Faction enemyFaction,
+            int startRound,
+            int startTurn,
+            int balancePoint)
+        {
+            _session = session;
+            _decisionDelayMs = 0;
+            _searchMode = SearchMode.Off;
+            _rollout = rollout;
+            _rolloutSeatId = seatId;
+            _forcedMyFaction = myFaction;
+            _forcedEnemyFaction = enemyFaction;
+            _smallRound = startRound;
+            _turnInRound = startTurn;
+            _balancePoint = balancePoint;
+            _isBlueCoin = seatId == rollout.MySeat;
+            PlayerName = $"NeuralRollout_S{seatId}";
+        }
+
+        internal void AttachGame(GwentServerGame game) => _liveGame = game;
 
         public static AIPlayer CreateOrFallback()
         {
@@ -120,11 +157,12 @@ namespace Cynthia.Card.Server
                         return _sharedSession;
                     }
 
-                    // Copy to memory so training can overwrite best.onnx cleanly on Windows without file locking
+                    // Copy to memory so training can overwrite gwent_ai.onnx cleanly on Windows without file locking.
+                    // IntraOpNumThreads = 1 maximizes throughput under parallel lookahead branch rollouts (bp=8).
                     var bytes = File.ReadAllBytes(path);
                     var opts = new SessionOptions
                     {
-                        IntraOpNumThreads = 2,
+                        IntraOpNumThreads = 1,
                         InterOpNumThreads = 1,
                         GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
                     };
@@ -151,6 +189,7 @@ namespace Cynthia.Card.Server
 
         private Faction ResolveMyFaction()
         {
+            if (_forcedMyFaction.HasValue) return _forcedMyFaction.Value;
             if (Data.MyLeader != null && Data.MyLeader.Count > 0 && Data.MyLeader[0] != null)
                 return Data.MyLeader[0].Faction;
             if (Deck != null && !string.IsNullOrEmpty(Deck.Leader) && GwentMap.CardMap.TryGetValue(Deck.Leader, out var c))
@@ -160,6 +199,7 @@ namespace Cynthia.Card.Server
 
         private Faction ResolveEnemyFaction()
         {
+            if (_forcedEnemyFaction.HasValue) return _forcedEnemyFaction.Value;
             if (Data.EnemyLeader != null && Data.EnemyLeader.Count > 0 && Data.EnemyLeader[0] != null)
                 return Data.EnemyLeader[0].Faction;
             return Faction.Neutral;
@@ -167,13 +207,13 @@ namespace Cynthia.Card.Server
 
         public override async Task HandleServerOperation(Operation<ServerOperationType> operation)
         {
+            if (_rollout != null && _rollout.ReachedLeaf) return;
             try
             {
                 var args = operation.Arguments.ToArray();
                 switch (operation.OperationType)
                 {
                     case ServerOperationType.GetDragOrPass:
-                        if (_decisionDelayMs > 0) await Task.Delay(_decisionDelayMs);
                         await HandleGetDragOrPassAsync();
                         return;
 
@@ -241,6 +281,14 @@ namespace Cynthia.Card.Server
             }
             catch (Exception ex)
             {
+                if (_rollout != null)
+                {
+                    Interlocked.Increment(ref _rollout.FallbackCount);
+                    _rollout.ForkGame?.StopSearchSimulation();
+                    try { await SendAsync(Operation.Create(UserOperationType.RoundOperate, new RoundInfo { IsPass = true })); }
+                    catch { }
+                    return;
+                }
                 Logger.Error(ex, "NeuralAI decision failed on {0}; invoking safe fallback.", operation.OperationType);
                 await EmergencyFallbackAsync(operation);
             }
@@ -317,7 +365,18 @@ namespace Cynthia.Card.Server
                 }
             }
 
-            int chosenIdx = actions.Count <= 1 ? 0 : InferArgmax(builder, 0, 0, 0, 1, false, 0, false, actions.Count, actInts, actFloats);
+            if (_rollout != null)
+            {
+                await HandleRolloutDragOrPassAsync(builder, actions, actInts, actFloats);
+                return;
+            }
+
+            var sw = Stopwatch.StartNew();
+            int chosenIdx = await ChooseLivePlayOrPassAsync(builder, actions, actInts, actFloats);
+            sw.Stop();
+            int remDelay = _decisionDelayMs - (int)sw.ElapsedMilliseconds;
+            if (remDelay > 0) await Task.Delay(remDelay);
+
             var chosen = actions[chosenIdx];
             if (!chosen.IsPass && chosen.HandCardIndex == -1) Data.IsMyLeader = false;
             await SendAsync(Operation.Create(UserOperationType.RoundOperate, chosen));
@@ -564,6 +623,23 @@ namespace Cynthia.Card.Server
             int selectRemaining, bool isCanOver, int splashRange, bool isCoinBid,
             int actLen, List<short> actIntsList, List<float> actFloatsList)
         {
+            var (logits, _) = Infer(pubBuilder, decType, triggerCardIdx, menuTitleId,
+                selectRemaining, isCanOver, splashRange, isCoinBid, actLen, actIntsList, actFloatsList);
+            int best = 0;
+            float bestVal = float.NegativeInfinity;
+            for (int a = 0; a < logits.Length; a++)
+            {
+                if (logits[a] > bestVal) { bestVal = logits[a]; best = a; }
+            }
+            return best;
+        }
+
+        private (float[] Logits, float PubValue) Infer(
+            TokenBuilder pubBuilder,
+            short decType, short triggerCardIdx, short menuTitleId,
+            int selectRemaining, bool isCanOver, int splashRange, bool isCoinBid,
+            int actLen, List<short> actIntsList, List<float> actFloatsList)
+        {
             var gFloatsArr = BuildGlobalFloats(selectRemaining, isCanOver, splashRange, isCoinBid);
             int facPair = ((int)ResolveMyFaction() & 7) * 8 + ((int)ResolveEnemyFaction() & 7);
 
@@ -611,15 +687,14 @@ namespace Cynthia.Card.Server
             };
 
             using var results = _session.Run(inputs);
-            var logits = results[0].AsTensor<float>();
-            int best = 0;
-            float bestVal = float.NegativeInfinity;
-            for (int a = 0; a < actLen; a++)
-            {
-                float v = logits[0, a];
-                if (v > bestVal) { bestVal = v; best = a; }
-            }
-            return best;
+            var logitsTensor = results[0].AsTensor<float>();
+            var logits = new float[actLen];
+            for (int a = 0; a < actLen; a++) logits[a] = logitsTensor[0, a];
+
+            float pubVal = 0f;
+            if (results.Count > 1)
+                pubVal = results[1].AsTensor<float>().GetValue(0);
+            return (logits, pubVal);
         }
 
         private float[] BuildGlobalFloats(int selectRemaining, bool isCanOver, int splashRange, bool isCoinBid)

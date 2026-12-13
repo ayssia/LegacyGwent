@@ -10,7 +10,7 @@ $previous = @{
 }
 try {
     $env:GWENT_DEV_PROFILE = "diy-ai"
-    $env:GWENT_DEV_SERVER_PORT = "5010"
+    if (-not $env:GWENT_DEV_SERVER_PORT) { $env:GWENT_DEV_SERVER_PORT = "5010" }
     $env:GWENT_DEV_MONGO_PORT = "28021"
     $env:GWENT_DEV_DATABASE = "gwent-diy-ai"
     & (Join-Path $PSScriptRoot "stop-dev.ps1") -KeepMongoDB:$KeepMongoDB

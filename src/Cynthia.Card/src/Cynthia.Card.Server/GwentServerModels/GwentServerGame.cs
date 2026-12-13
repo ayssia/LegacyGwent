@@ -10,7 +10,7 @@ using Cynthia.Card.Common.GwentGame;
 
 namespace Cynthia.Card.Server
 {
-    public class GwentServerGame : IGwentServerGame
+    public partial class GwentServerGame : IGwentServerGame
     {
         public Action<GameResult> GameResultEvent { get; set; }
         public Action<int, string, DateTimeOffset> RoundWon { get; set; }
@@ -118,6 +118,21 @@ namespace Cynthia.Card.Server
         public async Task PlayGame()
         {
             if (IsSettled) return;
+            if (_canResumeSearchTurn)
+            {
+                _canResumeSearchTurn = false;
+                if (await ReadTurnAction(GameRound.ToPlayerIndex(this)))
+                {
+                    await FinishTurn();
+                    await PlayCurrentSmallRound();
+                }
+                else if (!IsSettled)
+                {
+                    await BigRoundEnd();
+                }
+                await PlayRemainingSmallRounds();
+                return;
+            }
             //###游戏开始###
             //双方抽牌10张
             await SendEvent(new OnGameStart());
@@ -132,15 +147,21 @@ namespace Cynthia.Card.Server
             if (IsSettled) return;
             //----------------------------------------------------------------------------------------
             await PlayerBigRound(3, 3); // 双方轮流执行回合 | 第一小局 (传入双方可进行的调度次数) Both players take turns executing rounds | First small round (passes in the number of available actions for both players)
-            if (IsSettled) return;
+            await PlayRemainingSmallRounds();
+        }
 
-            await DrawCard(2, 2);      // 同时抽牌的动画, 双方都看到自己先抽牌Simultaneous card draw animation, both players see themselves draw first
+        private async Task PlayRemainingSmallRounds()
+        {
             if (IsSettled) return;
+            if (CurrentRoundCount == 1)
+            {
+                await DrawCard(2, 2);      // 同时抽牌的动画, 双方都看到自己先抽牌Simultaneous card draw animation, both players see themselves draw first
+                if (IsSettled) return;
+                await PlayerBigRound(2, 2); // 双方轮流执行回合 | 第二小局 Both players take turns executing rounds | Second small round
+                if (IsSettled) return;
+            }
 
-            await PlayerBigRound(2, 2); // 双方轮流执行回合 | 第二小局 Both players take turns executing rounds | Second small round
-            if (IsSettled) return;
-
-            if (PlayersWinCount[Player1Index] < 2 && PlayersWinCount[Player2Index] < 2)//如果前两局没有分出结果
+            if (CurrentRoundCount == 2 && PlayersWinCount[Player1Index] < 2 && PlayersWinCount[Player2Index] < 2)//如果前两局没有分出结果
             {
                 await DrawCard(1, 1);
                 if (IsSettled) return;
@@ -514,10 +535,25 @@ namespace Cynthia.Card.Server
                 }
                 return true;
             }
-            //让玩家选择拖拽,或者Pass
-            await SendRequestAsync(playerIndex, Operation.Create(ServerOperationType.GetDragOrPass));
-            //获取信息
-            var roundInfo = (await ReceiveAsync(playerIndex)).Arguments.ToArray()[0].ToType<RoundInfo>();//接收玩家的选择,提取结果
+            return await ReadTurnAction(playerIndex);
+        }
+
+        private async Task<bool> ReadTurnAction(int playerIndex)
+        {
+            RoundInfo roundInfo;
+            _atSearchDecision = true;
+            try
+            {
+                //让玩家选择拖拽,或者Pass
+                await SendRequestAsync(playerIndex, Operation.Create(ServerOperationType.GetDragOrPass));
+                //获取信息
+                roundInfo = (await ReceiveAsync(playerIndex)).Arguments.ToArray()[0].ToType<RoundInfo>();//接收玩家的选择,提取结果
+            }
+            finally
+            {
+                _atSearchDecision = false;
+            }
+            if (IsSettled) return false;
 
             if (roundInfo.IsPass)
             {//Pass时候执行
@@ -559,13 +595,22 @@ namespace Cynthia.Card.Server
                 var blueIndex = AnotherPlayer(redIndex);
             }
 
+            await PlayCurrentSmallRound();
+        }
+
+        private async Task FinishTurn()
+        {
+            if (IsSettled) return;
+            //2.处理回合结束
+            await SendEvent(new AfterTurnOver(TwoPlayerToPlayerIndex(GameRound)));
+            //3.切换回合
+            GameRound = ((GameRound == TwoPlayer.Player1) ? TwoPlayer.Player2 : TwoPlayer.Player1);
+        }
+
+        private async Task PlayCurrentSmallRound()
+        {
             while (!IsSettled && await PlayerRound())
-            {
-                //2.处理回合结束
-                await SendEvent(new AfterTurnOver(TwoPlayerToPlayerIndex(GameRound)));
-                //3.切换回合
-                GameRound = ((GameRound == TwoPlayer.Player1) ? TwoPlayer.Player2 : TwoPlayer.Player1);
-            }
+                await FinishTurn();
 
             //处理小局结束
             if (!IsSettled) await BigRoundEnd();
@@ -1836,6 +1881,8 @@ namespace Cynthia.Card.Server
             PlayersRoundResult[2] = new int[2];
             Players[Player1Index] = player1;
             Players[Player2Index] = player2;
+            if (player1 is NeuralAIPlayer n1) n1.AttachGame(this);
+            if (player2 is NeuralAIPlayer n2) n2.AttachGame(this);
             PlayersPlace[Player1Index] = new List<GameCard>[3];
             PlayersPlace[Player2Index] = new List<GameCard>[3];
             PlayersFaction[Player1Index] = GwentMap.CardMap[player1.Deck.Leader].Faction;
