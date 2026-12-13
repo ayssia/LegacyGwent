@@ -256,7 +256,27 @@ namespace Cynthia.Card.Server
                         var idx = args[0].ToType<int>();
                         var card = args[1].ToType<CardStatus>();
                         if (idx >= 0 && idx < Data.MyHandCard.Count)
+                        {
+                            var oldCard = Data.MyHandCard[idx];
                             Data.MyHandCard[idx] = card;
+                            // Keep Data.MyDeck live across multi-step mulligans (server sends SetMyDeck at MulliganEnd).
+                            if (Data.MyDeck != null)
+                            {
+                                if (card != null && !string.IsNullOrEmpty(card.CardId))
+                                {
+                                    for (int d = 0; d < Data.MyDeck.Count; d++)
+                                    {
+                                        if (Data.MyDeck[d] != null && Data.MyDeck[d].CardId == card.CardId)
+                                        {
+                                            Data.MyDeck.RemoveAt(d);
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (oldCard != null && !string.IsNullOrEmpty(oldCard.CardId))
+                                    Data.MyDeck.Add(oldCard);
+                            }
+                        }
                         _mulliganRemaining = Math.Max(0, _mulliganRemaining - 1);
                         return;
                     }
@@ -405,8 +425,76 @@ namespace Cynthia.Card.Server
                     0, 0, 0, 0, (c.Strength + c.HealthStatus) / 30f, 0, 0);
             }
 
-            int chosenIdx = actions.Count <= 1 ? 0 : InferArgmax(builder, 1, 0, 9, _mulliganRemaining, true, 0, false, actions.Count, actInts, actFloats);
+            int chosenIdx = 0;
+            if (actions.Count > 1)
+            {
+                var (logits, _) = Infer(builder, 1, 0, 9, _mulliganRemaining, true, 0, false, actions.Count, actInts, actFloats);
+                float bestVal = float.NegativeInfinity;
+                for (int a = 0; a < logits.Length; a++)
+                {
+                    if (logits[a] > bestVal) { bestVal = logits[a]; chosenIdx = a; }
+                }
+
+                // Royal Decree (12001) pulls strictly a Gold Unit from MyDeck (+2 boost).
+                // If Royal Decree is in hand and 0 Gold Units remain in MyDeck, tucking a Gold Unit back
+                // guarantees a live +2-boosted Gold tutor + fresh draw instead of a strictly 0-point brick.
+                chosenIdx = ApplyRoyalDecreeMulliganGuard(actions, logits, chosenIdx);
+            }
             await SendAsync(Operation.Create(UserOperationType.MulliganInfo, actions[chosenIdx]));
+        }
+
+        private int ApplyRoyalDecreeMulliganGuard(List<int> actions, float[] logits, int defaultIdx)
+        {
+            const string RoyalDecreeId = "12001";
+            if (Data?.MyHandCard == null || Data.MyDeck == null || Data.MyDeck.Count == 0)
+                return defaultIdx;
+
+            int decreeActionIdx = -1;
+            var goldUnitActionIndices = new List<int>(4);
+            for (int a = 1; a < actions.Count; a++)
+            {
+                int handIdx = actions[a];
+                if (handIdx < 0 || handIdx >= Data.MyHandCard.Count) continue;
+                var c = Data.MyHandCard[handIdx];
+                if (c == null || string.IsNullOrEmpty(c.CardId)) continue;
+                if (c.CardId == RoyalDecreeId)
+                {
+                    decreeActionIdx = a;
+                }
+                else if (c.Group == Group.Gold && c.Type == CardType.Unit)
+                {
+                    goldUnitActionIndices.Add(a);
+                }
+            }
+            if (decreeActionIdx < 0) return defaultIdx;
+
+            bool hasGoldUnitInDeck = false;
+            foreach (var dc in Data.MyDeck)
+            {
+                if (dc != null && dc.Group == Group.Gold && dc.Type == CardType.Unit)
+                {
+                    hasGoldUnitInDeck = true;
+                    break;
+                }
+            }
+            if (hasGoldUnitInDeck) return defaultIdx;
+
+            // 0 Gold Units in deck while holding Royal Decree!
+            if (goldUnitActionIndices.Count > 0)
+            {
+                // Tuck the Gold Unit with highest neural-net mulligan logit back into deck.
+                int bestGoldAct = goldUnitActionIndices[0];
+                float bestGoldLogit = logits[bestGoldAct];
+                for (int i = 1; i < goldUnitActionIndices.Count; i++)
+                {
+                    int act = goldUnitActionIndices[i];
+                    if (logits[act] > bestGoldLogit) { bestGoldLogit = logits[act]; bestGoldAct = act; }
+                }
+                return bestGoldAct;
+            }
+
+            // No Gold Units in deck AND none in hand -> Royal Decree is permanently bricked at 0 pts; swap it out.
+            return decreeActionIdx;
         }
 
         private async Task HandleSelectPlaceAsync(PlaceSelectCardsInfo info)

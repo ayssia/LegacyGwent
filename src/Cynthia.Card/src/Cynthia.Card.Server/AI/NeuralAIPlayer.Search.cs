@@ -23,6 +23,7 @@ namespace Cynthia.Card.Server
             public RoundInfo RootAction;
             public int MinPlies;
             public int MaxPlies;
+            public bool RequireRound3Leaf;
             public int PliesCompleted;
             public bool ReachedLeaf;
             public float LeafValue;
@@ -72,18 +73,24 @@ namespace Cynthia.Card.Server
                 return rawGreedy;
 
             var probs = Softmax(logits);
-            int topK = 6;
+            int myPts = Data.MyRow1Point + Data.MyRow2Point + Data.MyRow3Point;
+            int enPts = Data.EnemyRow1Point + Data.EnemyRow2Point + Data.EnemyRow3Point;
+            bool isR2DryPass = _smallRound == 2 && Data.IsEnemyPlayerPass && Data.EnemyWinCount >= 1 && myPts == 0 && enPts == 0;
+
+            // On R2 0-0 dry-pass after losing R1, evaluate all distinct cards in hand (do not prune unfamiliar tokens)
+            // and align every candidate's rollout leaf to Round 3 start so 1-card plays and 2-card spies compare fairly.
+            int topK = isR2DryPass ? 16 : 6;
             var (candidates, topCardProb) = BuildCardCandidates(logits, probs, actions, topK);
             int cardGreedy = candidates.Count > 0 ? candidates[0].ActIdx : rawGreedy;
 
             if (_searchMode == SearchMode.M0 || _liveGame == null || candidates.Count <= 1)
                 return cardGreedy;
 
-            if (_searchMode == SearchMode.R3 && _smallRound < 3)
+            if (_searchMode == SearchMode.R3 && _smallRound < 3 && !isR2DryPass)
                 return cardGreedy;
 
-            // Confidence gate: skip search on obvious forced plays (92%+ card mass)
-            if (topCardProb >= 0.92)
+            // Confidence gate: skip search on obvious forced plays (92%+ card mass), except R2 0-0 dry-pass
+            if (!isR2DryPass && topCardProb >= 0.92)
                 return cardGreedy;
 
             GwentServerGame.SearchSnapshot snapshot;
@@ -100,8 +107,9 @@ namespace Cynthia.Card.Server
             int mySeat = snapshot.ActiveSeat;
             int minPlies = snapshot.SmallRound >= 3 ? 14 : 2;
             int maxPlies = snapshot.SmallRound >= 3 ? 16 : 12;
-            int worlds = (_searchMode == SearchMode.R3) ? 10 : 6;
-            float priorWeight = (_searchMode == SearchMode.R3) ? 0.05f : 0.04f;
+            int worlds = isR2DryPass ? 10 : ((_searchMode == SearchMode.R3) ? 10 : 6);
+            float priorWeight = isR2DryPass ? 0.005f : ((_searchMode == SearchMode.R3) ? 0.05f : 0.04f);
+            double minPriorFloor = isR2DryPass ? 0.02 : 1e-6;
             int branchParallel = Math.Clamp(Environment.ProcessorCount, 1, 8);
 
             // Common Random Numbers (CRN): identical determinized world seeds shared across all K candidates
@@ -129,7 +137,9 @@ namespace Cynthia.Card.Server
                         await sem.WaitAsync();
                         try
                         {
-                            var (ok, val) = await RunRolloutAsync(snapshot, mySeat, rootAction, wSeed, minPlies, maxPlies);
+                            var (ok, val) = await RunRolloutAsync(
+                                snapshot, mySeat, rootAction, wSeed, minPlies, maxPlies,
+                                requireRound3Leaf: isR2DryPass);
                             if (ok)
                             {
                                 lock (sumVal)
@@ -155,7 +165,7 @@ namespace Cynthia.Card.Server
                 if (okCnt[ci] == 0) continue;
                 var cand = candidates[ci];
                 double q = sumVal[ci] / okCnt[ci];
-                double score = q + priorWeight * Math.Log(Math.Max(1e-6, cand.PriorProb));
+                double score = q + priorWeight * Math.Log(Math.Max(minPriorFloor, cand.PriorProb));
                 if (score > bestScore)
                 {
                     bestScore = score;
@@ -171,7 +181,8 @@ namespace Cynthia.Card.Server
             RoundInfo rootAction,
             int worldSeed,
             int minPlies,
-            int maxPlies)
+            int maxPlies,
+            bool requireRound3Leaf = false)
         {
             var state = new RolloutState
             {
@@ -179,6 +190,7 @@ namespace Cynthia.Card.Server
                 RootAction = rootAction,
                 MinPlies = minPlies,
                 MaxPlies = maxPlies,
+                RequireRound3Leaf = requireRound3Leaf,
             };
 
             try
@@ -207,9 +219,14 @@ namespace Cynthia.Card.Server
                     return (true, state.LeafValue);
 
                 // Reached exact terminal GameEnd!
+                // Bounded final-round point-margin tie-breaker (+-0.08 max, strictly preserving Win > Draw > Loss)
+                // so saturated wins/losses still strictly maximize final-round point value.
                 int wMy = fork.PlayersWinCount[mySeat];
                 int wEn = fork.PlayersWinCount[1 - mySeat];
                 float termVal = wMy > wEn ? 1f : (wEn > wMy ? -1f : 0f);
+                int lastRound = Math.Clamp(fork.CurrentRoundCount - 1, 0, 2);
+                int finalDiff = fork.PlayersRoundResult[lastRound][mySeat] - fork.PlayersRoundResult[lastRound][1 - mySeat];
+                termVal += 0.08f * MathF.Tanh(finalDiff / 25f);
                 return (true, termVal);
             }
             catch
@@ -234,10 +251,13 @@ namespace Cynthia.Card.Server
                 return;
             }
 
-            // Leaf check: align to mySeat so +V_pub(my_view) sees my full remaining hand & deck
+            // Leaf check: align to mySeat so +V_pub(my_view) sees my full remaining hand & deck.
+            // On R2 must-win catchup after enemy pass, require reaching Round 3 so 1-card plays,
+            // 2-card catchups (e.g. Cantarella + follow-up), and 0-pt bricks are compared apples-to-apples at R3 start!
             bool depthReached = _rollout.PliesCompleted >= _rollout.MinPlies;
+            bool roundReached = !_rollout.RequireRound3Leaf || _smallRound >= 3 || _rollout.PliesCompleted >= _rollout.MaxPlies;
             bool seatAligned = _rolloutSeatId == _rollout.MySeat || _rollout.PliesCompleted >= _rollout.MaxPlies;
-            if (depthReached && seatAligned)
+            if (depthReached && roundReached && seatAligned)
             {
                 var (_, pubVal) = Infer(builder, 0, 0, 0, 1, false, 0, false, actions.Count, actInts, actFloats);
                 _rollout.LeafValue = (_rolloutSeatId == _rollout.MySeat) ? pubVal : -pubVal;
