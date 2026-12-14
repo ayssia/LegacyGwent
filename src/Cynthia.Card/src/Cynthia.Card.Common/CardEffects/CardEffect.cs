@@ -212,6 +212,12 @@ namespace Cynthia.Card
                     }
                     await Game.AddTask(async () =>
                     {
+                        if (Card.Status.CardRow == RowPosition.Banish)
+                        {
+                            _cemeteryPending = false;
+                            await sendDestructionEvent();
+                            return;
+                        }
                         //2.移动到墓地并且恢复
                         await Game.ShowCardMove(new CardLocation() { RowPosition = RowPosition.MyCemetery, CardIndex = 0 }, Card, autoUpdateCemetery: !isRoundEnd);//如果是收场,进行统一处理,这里屏蔽掉更新墓地
                         Repair();

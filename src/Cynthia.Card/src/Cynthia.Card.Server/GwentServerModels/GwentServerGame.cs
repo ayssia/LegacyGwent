@@ -1130,7 +1130,7 @@ namespace Cynthia.Card.Server
             return new CardLocation()
             {
                 RowPosition = row,
-                CardIndex = list.IndexOf(card)
+                CardIndex = list?.IndexOf(card) ?? -1
             };
         }
         public CardLocation GetCardLocation(GameCard card) => GetCardLocation(card.PlayerIndex, card);

@@ -11,9 +11,9 @@ namespace Cynthia.Card
         public override async Task<int> CardPlayEffect(bool isSpying, bool isReveal)
         {
 
-            bool row1 = Game.PlayersPlace[AnotherPlayer][0].IgnoreConcealAndDead().Count > 1;
-            bool row2 = Game.PlayersPlace[AnotherPlayer][1].IgnoreConcealAndDead().Count > 1;
-            bool row3 = Game.PlayersPlace[AnotherPlayer][2].IgnoreConcealAndDead().Count > 1;
+            bool row1 = Game.PlayersPlace[AnotherPlayer][0].IgnoreConcealAndDead().IgnoreImmune().Count > 1;
+            bool row2 = Game.PlayersPlace[AnotherPlayer][1].IgnoreConcealAndDead().IgnoreImmune().Count > 1;
+            bool row3 = Game.PlayersPlace[AnotherPlayer][2].IgnoreConcealAndDead().IgnoreImmune().Count > 1;
             if (!(row1 || row2 || row3))
             {
                 return 0;
@@ -22,9 +22,11 @@ namespace Cynthia.Card
                 (row1 && x.Status.CardRow == RowPosition.MyRow1) ||
                 (row2 && x.Status.CardRow == RowPosition.MyRow2) ||
                 (row3 && x.Status.CardRow == RowPosition.MyRow3)
-            ), selectMode: SelectModeType.EnemyRow)).Single();
+            ), selectMode: SelectModeType.EnemyRow)).SingleOrDefault();
+            if (first == null) return 0;
 
-            var second = (await Game.GetSelectPlaceCards(Card, filter: x => x.PlayerIndex == first.PlayerIndex && x.Status.CardRow == first.Status.CardRow && x != first)).Single();
+            var second = (await Game.GetSelectPlaceCards(Card, filter: x => x.PlayerIndex == first.PlayerIndex && x.Status.CardRow == first.Status.CardRow && x != first)).SingleOrDefault();
+            if (second == null) return 0;
 
             var damageCount = await first.Effect.DuelWithDamageCount(second, Card);
             await Card.Effect.Boost(damageCount, Card);
