@@ -19,6 +19,7 @@ namespace Cynthia.Card
                 if (pointDiff > thresholdPoint)
                 {
                     _isUse = true;
+                    Card.Status.EffectUsedFlag = true;
                     Card.Effect.Repair(true);
                     await Game.ShowCardMove(new CardLocation(RowPosition.MyHand, 0), Card, refreshPoint:true);
                 }

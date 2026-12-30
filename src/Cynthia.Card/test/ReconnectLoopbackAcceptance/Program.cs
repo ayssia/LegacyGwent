@@ -97,6 +97,8 @@ try
     users[oldUser.ConnectionId] = oldUser;
     users[enemyUser.ConnectionId] = enemyUser;
     var game = new GwentServerGame(player, enemy);
+    // Synthetic mid-game SelectRow fixture skips DecideRedCoin/PlayerRound; mark coin publicly revealed for reconnect snapshot assertion.
+    typeof(GwentServerGame).GetProperty(nameof(GwentServerGame.IsCoinPubliclyRevealed))!.SetValue(game, true);
     var room = new GwentRoom(player, "") { Player2 = enemy, CurrentGame = game };
     matches.GwentRooms.Add(room);
     var card = game.PlayersDeck[0][0];

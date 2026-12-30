@@ -14,6 +14,7 @@ namespace Cynthia.Card
         {
             _immuneTurns = Game.GameRowEffect[AnotherPlayer]
                 .Count(row => row.RowStatus == RowStatus.ImpenetrableFog);
+            Card.Status.EffectCounter = _immuneTurns;
             Card.Status.IsImmue = _immuneTurns > 0;
             await Game.ShowSetCard(Card);
             return 0;            
@@ -27,6 +28,7 @@ namespace Cynthia.Card
             }
 
             _immuneTurns = System.Math.Max(0, _immuneTurns - 1);
+            Card.Status.EffectCounter = _immuneTurns;
             if (_immuneTurns == 0 && Card.Status.IsImmue)
             {
                 Card.Status.IsImmue = false;

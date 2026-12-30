@@ -51,7 +51,7 @@ namespace Cynthia.Card
 
         private async Task<int> DamageThreeEnemy()
         {
-            var result = await Game.GetSelectPlaceCards(Card);
+            var result = await Game.GetSelectPlaceCards(Card, selectMode: SelectModeType.EnemyRow);
             if (!result.Any()) return 0;
             var target = result[0];
             await target.Effect.Damage(10, Card);

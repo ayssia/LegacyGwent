@@ -13,6 +13,8 @@ namespace Cynthia.Card
         int RowMaxCount { get; set; }
         Random RNG { get; }
         IList<(int PlayerIndex, GameCard CardId)> HistoryList { get; set; }
+        IList<PublicTurnEvent> PublicHistory { get; }
+        void RecordPublicChainPlay(int actorSeat, GameCard card, RowPosition targetRow);
         GameDeck[] PlayerBaseDeck { get; set; }
         Player[] Players { get; set; }//玩家数据传输/
         //bool[] IsPlayersLeader { get; set; }//玩家领袖是否可用/

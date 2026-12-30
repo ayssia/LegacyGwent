@@ -17,7 +17,7 @@ namespace Cynthia.Card
 
             if(Card.Status.HealthStatus > 0)
             {
-                var card2 = await Game.GetSelectPlaceCards(Card);
+                var card2 = await Game.GetSelectPlaceCards(Card, selectMode: SelectModeType.EnemyRow);
                 if (!card2.Any()) return 0;
                 await card2.Single().Effect.Damage(Card.Status.HealthStatus, Card);
             }

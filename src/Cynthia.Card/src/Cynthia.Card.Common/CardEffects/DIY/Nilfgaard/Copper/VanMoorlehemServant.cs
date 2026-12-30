@@ -11,7 +11,7 @@ namespace Cynthia.Card
         public override async Task<int> CardPlayEffect(bool isSpying, bool isReveal)
         {
             Card.Status.IsImmue = true;
-            await Task.CompletedTask;
+            await Game.ShowSetCard(Card);
             return 0;
         }
 

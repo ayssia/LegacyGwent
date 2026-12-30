@@ -8,7 +8,7 @@ namespace Cynthia.Card
         public AlbastraLeftWing(GameCard card) : base(card) { }
         public override async Task<int> CardPlayEffect(bool isSpying, bool isReveal)
         {
-            await Card.Effect.Armor(2, Card);
+            await Card.Effect.Armor(3, Card);
             return 0;
         }
     }

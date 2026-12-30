@@ -3958,7 +3958,7 @@
         },
         "70133": {
             "Name": "Lonely Champion",
-            "Info": "At the end of every turn, if there are no other allied units on this row, Boost self by 1. If there are no other allied units on your side, Boost self by an additional 3.",
+            "Info": "Truce: At the end of every turn, if there are no other allied units on this row, Boost self by 1. If there are no other allied units on your side, Boost self by an additional 3.",
             "Flavor": "So long as he continues the righteous fight, the Order and its flame endure."
         },
         "70134": {

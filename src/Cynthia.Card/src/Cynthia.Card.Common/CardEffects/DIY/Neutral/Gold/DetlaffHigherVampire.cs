@@ -53,21 +53,12 @@ namespace Cynthia.Card
         {
             if (_needKill && Card.Status.CardRow.IsOnPlace())
             {
-                if (_target.Status.CardRow.IsOnPlace())
+                if (_target != null && _target.Status.CardRow.IsOnPlace())
                 {
                     await Game.Debug("伯爵送入墓地");
                     await _target.Effect.ToCemetery(source: Card, type: CardBreakEffectType.Scorch);
                     await Game.Debug("伯爵送入墓地完成");
-
                 }
-                // modifications to accomodate plumard's effect
-                var list = Game.PlayersDeck[Card.PlayerIndex].Where(x => x.Status.CardId == "70147").ToList();
-                if (list.Count() > 0)
-                {
-                    var plumard = list.Last();
-                    await plumard.Effect.Summon(Game.GetRandomCanPlayLocation(Card.PlayerIndex, true), plumard);
-                }
-                // end of plumard section
                 _needKill = false;
             }
         }

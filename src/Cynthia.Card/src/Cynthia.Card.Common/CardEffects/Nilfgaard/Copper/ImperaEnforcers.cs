@@ -21,7 +21,10 @@ namespace Cynthia.Card
         {
             //当对方场上出现间谍,并且自己在场,计数+1
             if (@event.Target.PlayerIndex != Card.PlayerIndex && Card.Status.CardRow.IsOnPlace())
+            {
                 SpyingCount++;
+                Card.Status.EffectCounter = SpyingCount;
+            }
             return Task.CompletedTask;
         }
 
@@ -37,6 +40,7 @@ namespace Cynthia.Card
                 }
             }
             SpyingCount = 0;
+            Card.Status.EffectCounter = 0;
         }
     }
 }

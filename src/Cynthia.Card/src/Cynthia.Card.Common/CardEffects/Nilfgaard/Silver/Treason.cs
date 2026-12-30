@@ -10,20 +10,24 @@ namespace Cynthia.Card
         public Treason(GameCard card) : base(card) { }
         public override async Task<int> CardUseEffect()
         {
-            bool row1 = Game.PlayersPlace[AnotherPlayer][0].IgnoreConcealAndDead().Count > 1;
-            bool row2 = Game.PlayersPlace[AnotherPlayer][1].IgnoreConcealAndDead().Count > 1;
-            bool row3 = Game.PlayersPlace[AnotherPlayer][2].IgnoreConcealAndDead().Count > 1;
+            bool row1 = Game.PlayersPlace[AnotherPlayer][0].IgnoreConcealAndDead().Where(x => !x.Status.IsImmue).Count() > 1;
+            bool row2 = Game.PlayersPlace[AnotherPlayer][1].IgnoreConcealAndDead().Where(x => !x.Status.IsImmue).Count() > 1;
+            bool row3 = Game.PlayersPlace[AnotherPlayer][2].IgnoreConcealAndDead().Where(x => !x.Status.IsImmue).Count() > 1;
 
             if (!(row1 || row2 || row3))
             {
                 return 0;
             }
 
-            var first = (await Game.GetSelectPlaceCards(Card, filter: x => (
+            var firstList = await Game.GetSelectPlaceCards(Card, filter: x => (
                 (row1 && x.Status.CardRow == RowPosition.MyRow1) ||
                 (row2 && x.Status.CardRow == RowPosition.MyRow2) ||
                 (row3 && x.Status.CardRow == RowPosition.MyRow3)
-            ), selectMode: SelectModeType.EnemyRow)).Single();
+            ), selectMode: SelectModeType.EnemyRow);
+            if (!firstList.TrySingle(out var first))
+            {
+                return 0;
+            }
 
             var second = await Game.GetSelectPlaceCards(
                 Card,

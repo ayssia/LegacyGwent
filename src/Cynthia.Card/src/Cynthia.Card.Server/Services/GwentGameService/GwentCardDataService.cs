@@ -3,12 +3,14 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 
 namespace Cynthia.Card.Server
 {
     public class GwentCardDataService
     {
         private IDictionary<string, Type> _idDictionary;
+        private readonly ConcurrentDictionary<Type, Func<GameCard, CardEffect>> _factoryCache = new();
 
         private string _cardMapData;
         private string _avatarMapData; // stores the data for the avatar cosmetics
@@ -65,7 +67,20 @@ namespace Cynthia.Card.Server
             return typeof(NoneEffect);
         }
 
+        private static Func<GameCard, CardEffect> BuildFactory(Type effectType)
+        {
+            var ctor = effectType.GetConstructor(new[] { typeof(GameCard) });
+            if (ctor == null)
+                return card => (CardEffect)Activator.CreateInstance(effectType, card);
+            var param = Expression.Parameter(typeof(GameCard), "card");
+            return Expression.Lambda<Func<GameCard, CardEffect>>(Expression.New(ctor, param), param).Compile();
+        }
+
         public CardEffect CreateInstance(string effectId, GameCard targetCard)
-            => (CardEffect)Activator.CreateInstance(GetType(effectId), targetCard);
+        {
+            var effectType = GetType(effectId);
+            var factory = _factoryCache.GetOrAdd(effectType, BuildFactory);
+            return factory(targetCard);
+        }
     }
 }

@@ -18,6 +18,7 @@ namespace Cynthia.Card
             }
 
             IsUse = true;
+            Card.Status.EffectUsedFlag = true;
             if (Game.IsPlayersPass[AnotherPlayer])
             {
                 return 0;

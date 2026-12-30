@@ -174,8 +174,8 @@ namespace Cynthia.Card
         {
             IsMyLeader = gameInfomation.IsMyLeader;
             IsEnemyLeader = gameInfomation.IsEnemyLeader;
-            MyLeader = new List<CardStatus>() { gameInfomation.MyLeader };
-            EnemyLeader = new List<CardStatus>() { gameInfomation.EnemyLeader };
+            MyLeader = gameInfomation.MyLeader == null ? new List<CardStatus>() : new List<CardStatus>() { gameInfomation.MyLeader };
+            EnemyLeader = gameInfomation.EnemyLeader == null ? new List<CardStatus>() : new List<CardStatus>() { gameInfomation.EnemyLeader };
             MyHandCard = gameInfomation.MyHandCard.ToList();
             MyStay = gameInfomation.MyStay.ToList();
             EnemyStay = gameInfomation.EnemyStay.ToList();
@@ -247,8 +247,11 @@ namespace Cynthia.Card
             }
             else
             {
-                card = GetCard(info.Source);
+                var existing = GetCard(info.Source);
+                card = info.Card ?? existing;
                 CardRemove(info.Source);
+                if (info.Source.RowPosition == RowPosition.MyLeader) IsMyLeader = false;
+                else if (info.Source.RowPosition == RowPosition.EnemyLeader) IsEnemyLeader = false;
             }
 
             if (info.Target.RowPosition.IsOnRow())

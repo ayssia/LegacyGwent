@@ -17,7 +17,10 @@ namespace Cynthia.Card
 
         public async Task HandleEvent(AfterCardBoost @event)
         {
-            if (@event.Target.PlayerIndex == Card.PlayerIndex && Card != @event.Target && Card.Status.CardRow.IsOnPlace())
+            if (@event.Target.PlayerIndex == Card.PlayerIndex &&
+                Card != @event.Target &&
+                Card.Status.CardRow.IsOnPlace() &&
+                (@event.Target.Status.CardRow.IsOnPlace() || @event.Target.Status.CardRow.IsInHand()))
             {
                 needBoost = true;
             }
@@ -35,7 +38,7 @@ namespace Cynthia.Card
 
         public async Task HandleEvent(AfterTurnOver @event)
         {
-            if (@event.PlayerIndex == PlayerIndex && needBoost)
+            if (@event.PlayerIndex == PlayerIndex && needBoost && Card.Status.CardRow.IsOnPlace())
             {
                 await Card.Effect.Boost(boost, Card);
             }

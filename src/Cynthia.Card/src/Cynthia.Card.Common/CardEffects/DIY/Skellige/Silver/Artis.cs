@@ -15,6 +15,7 @@ namespace Cynthia.Card
             await target.Effect.Damage(9, Card);
             var actualLoss = Math.Max(0, Math.Min(before, target.Status.CardRow.IsOnPlace()
                 ? before - target.CardPoint() : before));
+            if (actualLoss <= 0) return 0;
             await Game.CreateCard(CardId.SvalblodFanatic, PlayerIndex,
                 new CardLocation(Card.Status.CardRow, int.MaxValue),
                 status => { status.Strength = actualLoss; status.IsDoomed = true; }, source: Card);

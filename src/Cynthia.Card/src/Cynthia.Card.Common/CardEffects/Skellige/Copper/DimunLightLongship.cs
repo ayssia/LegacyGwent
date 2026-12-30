@@ -14,7 +14,7 @@ namespace Cynthia.Card
         {
 
             //不是自己的回合结束,或者不在场上,什么事情都不做
-            if (@event.PlayerIndex != Card.PlayerIndex || !Card.Status.CardRow.IsOnPlace())
+            if (@event.PlayerIndex != Card.PlayerIndex || !Card.IsAliveOnPlance())
             {
                 return;
             }

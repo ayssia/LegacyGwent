@@ -20,11 +20,11 @@ namespace Cynthia.Card
                                   (target.Status.HideTags ?? System.Array.Empty<HideTag>())
                                       .Contains(HideTag.Deathwish),
                 selectMode: SelectModeType.MyRow);
+            _consumeRightAtNextTurnStart = true;
             if (deathwishTargets.TrySingle(out var deathwishTarget) && !deathwishTarget.Status.IsLock)
             {
                 await deathwishTarget.Effects.RaiseEvent(
                     new AfterCardDeath(deathwishTarget, deathwishTarget.GetLocation()));
-                _consumeRightAtNextTurnStart = true;
             }
 
             return 0;

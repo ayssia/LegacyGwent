@@ -11,7 +11,7 @@ namespace Cynthia.Card
         public override async Task<int> CardUseEffect()
         {
             int DryadCount = Game.GetAllCard(Card.PlayerIndex)
-                .Where(x => x.Status.CardRow.IsOnPlace() && x.Status.Categories.Contains(Categorie.Dryad)).Count();
+                .Where(x => x.PlayerIndex == Card.PlayerIndex && x.Status.CardRow.IsOnPlace() && x.Status.Categories.Contains(Categorie.Dryad)).Count();
             var list = Game.PlayersDeck[Card.PlayerIndex]
             .Where(x => (x.Status.Group == Group.Copper || x.Status.Group == Group.Silver) && x.CardInfo().CardType == CardType.Unit && x.HasAnyCategorie(Categorie.Dryad)).Mess(RNG);
             var result = await Game.GetSelectMenuCards

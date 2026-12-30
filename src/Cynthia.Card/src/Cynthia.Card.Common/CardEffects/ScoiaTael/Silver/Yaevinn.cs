@@ -24,6 +24,7 @@ namespace Cynthia.Card
             }
 
             isUse = true;
+            Card.Status.EffectUsedFlag = true;
 
             var card1 = Game.PlayersDeck[AnotherPlayer].FilterCards(type: CardType.Special).Mess(Game.RNG)
                 .FirstOrDefault();

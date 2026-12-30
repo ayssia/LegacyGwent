@@ -18,6 +18,7 @@ namespace Cynthia.Card
                 return 0;
             }
             IsUse = true;
+            Card.Status.EffectUsedFlag = true;
             //先选两张卡
             var card1 = Game.PlayersDeck[AnotherPlayer].Mess(Game.RNG).FirstOrDefault();
             var card2 = Game.PlayersDeck[AnotherPlayer].Mess(Game.RNG).FirstOrDefault(x => x != card1);
@@ -34,8 +35,16 @@ namespace Cynthia.Card
             {
                 list.Add(card2);
             }
+            if (list.Count == 0)
+            {
+                return 0;
+            }
             //对于抽取的卡
             var result = await Game.GetSelectMenuCards(AnotherPlayer, list, 1, "选择抽一张牌", isCanOver: false);
+            if (result == null || result.Count == 0)
+            {
+                return 0;
+            }
             var dcard = result.Single();
             var row = Game.RowToList(dcard.PlayerIndex, dcard.Status.CardRow);
             await Game.LogicCardMove(dcard, row, 0);//将选中的卡移动到最上方

@@ -12,17 +12,24 @@ namespace Cynthia.Card
         {   // Reveal two enemy cards
             var list = Game.PlayersHandCard[Card.PlayerIndex]
                 .Where(x => !x.Status.IsReveal).ToList();
-            var cards = await Game.GetSelectMenuCards(Game.AnotherPlayer(Card.PlayerIndex), list, 2, isEnemyBack: true);
+            var controller = Game.AnotherPlayer(Card.PlayerIndex);
+            var revealSource = Game.PlayersLeader[controller].FirstOrDefault()
+                ?? Game.PlayersPlace[controller].SelectMany(r => r).FirstOrDefault()
+                ?? Game.PlayersHandCard[controller].FirstOrDefault()
+                ?? Game.PlayersDeck[controller].FirstOrDefault()
+                ?? Game.PlayersCemetery[controller].FirstOrDefault()
+                ?? Card;
+            var cards = await Game.GetSelectMenuCards(controller, list, 2, isEnemyBack: true);
             foreach (var card in cards)
             {
-                await card.Effect.Reveal(Card);
+                await card.Effect.Reveal(revealSource);
             }
-            var controller = Game.AnotherPlayer(Card.PlayerIndex);
             var candidates = Game.GetPlaceCards(Card.PlayerIndex)
                 .Concat(Game.PlayersHandCard[Card.PlayerIndex].Where(x => x.Status.IsReveal))
                 .Where(x => x.Status.Type == CardType.Unit &&
                             x.Status.Group == Group.Copper &&
                             !x.Status.IsSpying &&
+                            x.CardInfo().CardUseInfo != CardUseInfo.EnemyRow &&
                             x.Status.CardId != Card.Status.CardId)
                 .Distinct()
                 .ToList();

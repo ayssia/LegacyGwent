@@ -118,6 +118,48 @@ namespace Cynthia.Card.Gameplay.Tests
         }
 
         [Fact]
+        public async Task LonelyChampionStopsBoostingAfterEitherPlayerPasses()
+        {
+            var fixture = new HeadlessGameFixture();
+            var champion = fixture.AddCard(
+                fixture.Game.Player1Index, CardId.LonelyChampion, RowPosition.MyRow1);
+            await fixture.SynchronizeClientsAsync();
+
+            await champion.Effects.RaiseEvent(new AfterTurnOver(fixture.Game.Player1Index));
+            Assert.Equal(4, champion.Status.HealthStatus);
+
+            fixture.Game.IsPlayersPass[fixture.Game.Player2Index] = true;
+            await champion.Effects.RaiseEvent(new AfterTurnOver(fixture.Game.Player1Index));
+            Assert.Equal(4, champion.Status.HealthStatus);
+
+            fixture.Game.IsPlayersPass[fixture.Game.Player2Index] = false;
+            fixture.Game.IsPlayersPass[fixture.Game.Player1Index] = true;
+            await champion.Effects.RaiseEvent(new AfterTurnOver(fixture.Game.Player1Index));
+            Assert.Equal(4, champion.Status.HealthStatus);
+        }
+
+        [Fact]
+        public async Task DimunLightLongshipKillingIncineratingTrapDoesNotTriggerTrapOrCrash()
+        {
+            var fixture = new HeadlessGameFixture();
+            var longship = fixture.AddCard(
+                fixture.Game.Player1Index, CardId.DimunLightLongship, RowPosition.MyRow1);
+            var trap = fixture.AddCard(
+                fixture.Game.Player1Index, CardId.IncineratingTrap, RowPosition.MyRow1);
+            var bystander = fixture.AddCard(
+                fixture.Game.Player1Index, CardId.GeraltOfRivia, RowPosition.MyRow1);
+            trap.Status.Countdown = 1;
+            await fixture.SynchronizeClientsAsync();
+
+            await fixture.Game.SendEvent(new AfterTurnOver(fixture.Game.Player1Index));
+
+            Assert.Equal(2, longship.Status.HealthStatus);
+            Assert.Equal(0, bystander.Status.HealthStatus);
+            Assert.Equal(1, trap.Status.Countdown);
+            Assert.Equal(RowPosition.Banish, trap.Status.CardRow);
+        }
+
+        [Fact]
         public async Task PrincessTransformsOneBearAtEachOwnerTurnStart()
         {
             var fixture = new HeadlessGameFixture();

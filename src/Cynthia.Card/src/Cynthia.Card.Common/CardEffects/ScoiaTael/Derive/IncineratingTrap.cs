@@ -16,7 +16,7 @@ namespace Cynthia.Card
 
         public async Task HandleEvent(AfterTurnOver @event)
         {
-            if (@event.PlayerIndex != Card.PlayerIndex || !Card.Status.CardRow.IsOnPlace()) return;
+            if (@event.PlayerIndex != Card.PlayerIndex || !Card.IsAliveOnPlance()) return;
             await Card.Effect.SetCountdown(offset: -1);
             if (Card.Effect.Countdown > 0) return;
             var row = Game.RowToList(Card.PlayerIndex, Card.Status.CardRow).IgnoreConcealAndDead();
@@ -28,7 +28,10 @@ namespace Cynthia.Card
                 }
             }
 
-            await Card.Effect.Banish();
+            if (Card.Status.CardRow != RowPosition.Banish)
+            {
+                await Card.Effect.Banish();
+            }
         }
     }
 }

@@ -17,34 +17,34 @@ namespace Cynthia.Card
                 var result = await Game.GetSelectPlaceCards(Card);
                 if (!result.Any()) return 0;
                 var target1 = result[0];
+                var targetRow = TurnType.My.GetRow();
+                var row = target1.Status.CardRow;
+                targetRow.Remove(row.IsMyRow() ? row : row.Mirror());
+                var leftNeighbors = target1.GetRangeCard(1, GetRangeType.HollowLeft).ToList();
+                var rightNeighbors = target1.GetRangeCard(1, GetRangeType.HollowRight).ToList();
                 await target1.Effect.Damage(3, Card);
                 if (!target1.IsAliveOnPlance())
                 {
                     rcount = 2;
                 }
-                var targetRow = TurnType.My.GetRow();
-                var row = target1.Status.CardRow;
-                targetRow.Remove(row.IsMyRow() ? row : row.Mirror());
-                
-                var Ltaget = target1.GetRangeCard(1, GetRangeType.HollowLeft);
-                if (Ltaget.Count() != 0 && !Ltaget.Single().Status.Conceal)
+
+                if (leftNeighbors.Count != 0 && leftNeighbors[0].Status.CardRow.IsOnPlace() && !leftNeighbors[0].Status.Conceal)
                 {
-                    var canMoveRow = targetRow.Where(x => Game.RowToList(Ltaget.Single().PlayerIndex, x).Count < Game.RowMaxCount);
-                    if (!canMoveRow.TryMessOne(out var target, Game.RNG))
+                    var leftCard = leftNeighbors[0];
+                    var canMoveRow = targetRow.Where(x => Game.RowToList(leftCard.PlayerIndex, x).Count < Game.RowMaxCount);
+                    if (canMoveRow.TryMessOne(out var target, Game.RNG))
                     {
-                        return 0;
+                        await leftCard.Effect.Move(new CardLocation(target, Game.RowToList(leftCard.PlayerIndex, target).Count), Card);
                     }
-                    await Ltaget.Single().Effect.Move(new CardLocation(target, Game.RowToList(Ltaget.Single().PlayerIndex, target).Count), Card);
                 }
-                var Rtaget = target1.GetRangeCard(1, GetRangeType.HollowRight);
-                if (Rtaget.Count() != 0 && !Rtaget.Single().Status.Conceal)
+                if (rightNeighbors.Count != 0 && rightNeighbors[0].Status.CardRow.IsOnPlace() && !rightNeighbors[0].Status.Conceal)
                 {
-                    var canMoveRow = targetRow.Where(x => Game.RowToList(Rtaget.Single().PlayerIndex, x).Count < Game.RowMaxCount);
-                    if (!canMoveRow.TryMessOne(out var target, Game.RNG))
+                    var rightCard = rightNeighbors[0];
+                    var canMoveRow = targetRow.Where(x => Game.RowToList(rightCard.PlayerIndex, x).Count < Game.RowMaxCount);
+                    if (canMoveRow.TryMessOne(out var target, Game.RNG))
                     {
-                        return 0;
+                        await rightCard.Effect.Move(new CardLocation(target, Game.RowToList(rightCard.PlayerIndex, target).Count), Card);
                     }
-                    await Rtaget.Single().Effect.Move(new CardLocation(target, Game.RowToList(Rtaget.Single().PlayerIndex, target).Count), Card);
                 }
             }
 

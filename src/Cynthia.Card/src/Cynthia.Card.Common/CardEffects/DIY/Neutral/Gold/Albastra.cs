@@ -12,6 +12,7 @@ namespace Cynthia.Card
         public override async Task<int> CardPlayEffect(bool isSpying, bool isReveal)
         {
             Card.Status.IsImmue = true;
+            await Game.ShowSetCard(Card);
             var wing1 = await Game.CreateCard(CardId.AlbastraLeftWing, PlayerIndex, Card.GetLocation(), source: Card);
             if (wing1 != null) await wing1.Effect.Armor(3, Card);
             var wing2 = await Game.CreateCard(CardId.AlbastraRightWing, PlayerIndex, Card.GetLocation() + 1, source: Card);

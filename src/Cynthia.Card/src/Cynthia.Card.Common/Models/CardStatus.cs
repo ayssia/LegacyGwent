@@ -54,6 +54,8 @@ namespace Cynthia.Card
             Info = state.Info;
             Countdown = state.Countdown;
             IsCountdown = state.IsCountdown;
+            EffectCounter = state.EffectCounter;
+            EffectUsedFlag = state.EffectUsedFlag;
             Categories = (Categorie[])state.Categories.Clone();
             HideTags = (HideTag[])state.HideTags.Clone();
         }
@@ -107,5 +109,8 @@ namespace Cynthia.Card
         //-----------------------------------------------------------------
         public int Countdown { get => _countDown ?? CardInfo.Countdown; set => _countDown = value; }
         public bool IsCountdown { get => _isCountDown ?? CardInfo.IsCountdown; set => _isCountDown = value; }
+        // V5 additive generic public effect state (always masked by encoders when Conceal || IsCardBack)
+        public int EffectCounter { get; set; } = 0;
+        public bool EffectUsedFlag { get; set; } = false;
     }
 }

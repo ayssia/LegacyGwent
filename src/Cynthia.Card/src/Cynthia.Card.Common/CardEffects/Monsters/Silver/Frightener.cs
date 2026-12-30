@@ -17,6 +17,7 @@ namespace Cynthia.Card
             }
 
             IsUse = true;
+            Card.Status.EffectUsedFlag = true;
 
             var card = await Game.GetSelectPlaceCards(Card, isEnemySwitch: true, filter: (x => x.Status.CardRow != Card.Status.CardRow), selectMode: SelectModeType.MyRow);
             if (card.Count() == 0)

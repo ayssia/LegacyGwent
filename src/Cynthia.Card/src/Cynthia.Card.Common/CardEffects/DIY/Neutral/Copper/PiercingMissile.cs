@@ -21,7 +21,7 @@ namespace Cynthia.Card
             {
                 damage=damage + 3;
             }
-            await target.Effect.Damage  (damage, target, BulletType.RedLight, true);
+            await target.Effect.Damage(damage, Card, BulletType.RedLight, true);
             
             return 0;
         }

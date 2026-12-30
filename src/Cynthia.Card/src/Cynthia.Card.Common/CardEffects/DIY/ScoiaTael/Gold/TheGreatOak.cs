@@ -17,6 +17,7 @@ namespace Cynthia.Card
 
         protected override async Task<int> UseMethodByChoice(int switchCard)
         {
+            DryadTarget = null;
             switch (switchCard)
             {
                 case 1:
@@ -64,11 +65,13 @@ namespace Cynthia.Card
         }
         public override async Task CardDownEffect(bool isSpying, bool isReveal)
         {
-            if (DryadTarget == null)
+            var target = DryadTarget;
+            DryadTarget = null;
+            if (target == null || !target.Status.CardRow.IsOnPlace())
             {
                 return;
             }
-            await Game.ShowCardMove(new CardLocation(RowPosition.MyDeck, RNG.Next(0, Game.PlayersDeck[PlayerIndex].Count)), DryadTarget);
+            await Game.ShowCardMove(new CardLocation(RowPosition.MyDeck, RNG.Next(0, Game.PlayersDeck[PlayerIndex].Count)), target);
             return;
         }
     }

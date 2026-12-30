@@ -26,6 +26,123 @@ namespace Cynthia.Card.Server
         public int balancePoint { get; set; }
         public bool isSpecialGame { get; set; }
         public IList<(int PlayerIndex, GameCard CardId)> HistoryList { get; set; } = new List<(int, GameCard)>();
+        public IList<PublicTurnEvent> PublicHistory { get; set; } = new List<PublicTurnEvent>();
+        public IList<PublicTurnEvent> PublicHistoryV5 { get; set; } = new List<PublicTurnEvent>();
+        private int _publicEventSeq = 0;
+        private int _publicEventSeqV5 = 0;
+        private int _publicTurnInRound = 0;
+        private bool _inBigRoundEndCleanup = false;
+        private GameCard _currentRootPlayCard;
+        public int[] PostMulliganHandP0 { get; set; } = new int[3] { -1, -1, -1 };
+        public int[] PostMulliganHandP1 { get; set; } = new int[3] { -1, -1, -1 };
+        public int[][] VoluntaryPlayOrPassTurns { get; set; } = new int[3][] { new int[2], new int[2], new int[2] };
+        public bool[][] VoluntaryPassedInRound { get; set; } = new bool[3][] { new bool[2], new bool[2], new bool[2] };
+
+        private int VisibleBoardPoints(int seat) =>
+            PlayersPlace[seat][0].Where(x => !x.Status.Conceal).Sum(x => x.Status.Strength + x.Status.HealthStatus) +
+            PlayersPlace[seat][1].Where(x => !x.Status.Conceal).Sum(x => x.Status.Strength + x.Status.HealthStatus) +
+            PlayersPlace[seat][2].Where(x => !x.Status.Conceal).Sum(x => x.Status.Strength + x.Status.HealthStatus);
+
+        private static sbyte RowToTargetIdx(RowPosition rp) => rp switch
+        {
+            RowPosition.MyRow1 or RowPosition.EnemyRow1 => 0,
+            RowPosition.MyRow2 or RowPosition.EnemyRow2 => 1,
+            RowPosition.MyRow3 or RowPosition.EnemyRow3 => 2,
+            _ => -1,
+        };
+
+        internal void RecordPublicEvent(int actorSeat, PublicEventKind kind, GameCard card, RowPosition targetRow, bool isForcedPass = false)
+        {
+            if (actorSeat < 0 || actorSeat > 1) return;
+            int other = 1 - actorSeat;
+            short scoreDiffP0 = (short)Math.Clamp(VisibleBoardPoints(0) - VisibleBoardPoints(1), -30000, 30000);
+            byte round = (byte)Math.Clamp(CurrentRoundCount + 1, 1, 3);
+            byte turn = (byte)Math.Clamp(_publicTurnInRound, 0, 255);
+            byte hActor = (byte)Math.Clamp(PlayersHandCard[actorSeat].Count, 0, 255);
+            byte hOther = (byte)Math.Clamp(PlayersHandCard[other].Count, 0, 255);
+            sbyte rIdx = RowToTargetIdx(targetRow);
+
+            bool hideIdentity = kind == PublicEventKind.Pass
+                || kind == PublicEventKind.ConcealedPlay
+                || card?.Status == null
+                || card.Status.Conceal
+                || (kind != PublicEventKind.Discard && card.Status.IsConcealCard);
+
+            string cardId = null;
+            byte fac = (byte)Math.Clamp((int)PlayersFaction[actorSeat], 0, 7);
+            byte grp = 0;
+            byte typ = 0;
+            short pow = 0;
+            if (!hideIdentity)
+            {
+                cardId = card.Status.CardId;
+                fac = (byte)Math.Clamp((int)card.Status.Faction, 0, 7);
+                grp = (byte)Math.Clamp((int)card.Status.Group, 0, 5);
+                typ = (byte)Math.Clamp((int)card.Status.Type, 0, 3);
+                pow = card.Status.Type == CardType.Unit
+                    ? (short)Math.Clamp(card.Status.Strength + card.Status.HealthStatus, -1000, 1000)
+                    : (short)0;
+            }
+            else if (kind != PublicEventKind.Pass)
+            {
+                kind = PublicEventKind.ConcealedPlay;
+            }
+
+            var evV3 = new PublicTurnEvent(
+                ++_publicEventSeq, round, turn, (byte)actorSeat, kind, cardId,
+                fac, grp, typ, pow, rIdx, scoreDiffP0, hActor, hOther, isForcedPass);
+            PublicHistory.Add(evV3);
+            PublicHistoryV5.Add(new PublicTurnEvent(
+                ++_publicEventSeqV5, round, turn, (byte)actorSeat, kind, cardId,
+                fac, grp, typ, pow, rIdx, scoreDiffP0, hActor, hOther, isForcedPass));
+        }
+
+        internal void RecordPublicEventV5(int actorSeat, PublicEventKind kind, GameCard card, RowPosition targetRow, bool hideCardIdentity = false, short? powerOverride = null)
+        {
+            if (actorSeat < 0 || actorSeat > 1) return;
+            int other = 1 - actorSeat;
+            short scoreDiffP0 = (short)Math.Clamp(VisibleBoardPoints(0) - VisibleBoardPoints(1), -30000, 30000);
+            byte round = (byte)Math.Clamp(CurrentRoundCount + 1, 1, 3);
+            byte turn = (byte)Math.Clamp(_publicTurnInRound, 0, 255);
+            byte hActor = (byte)Math.Clamp(PlayersHandCard[actorSeat].Count, 0, 255);
+            byte hOther = (byte)Math.Clamp(PlayersHandCard[other].Count, 0, 255);
+            sbyte rIdx = RowToTargetIdx(targetRow);
+
+            bool conceal = hideCardIdentity
+                || card?.Status == null
+                || card.Status.Conceal
+                || card.Status.IsCardBack;
+
+            string cardId = null;
+            byte fac = (byte)Math.Clamp((int)PlayersFaction[actorSeat], 0, 7);
+            byte grp = 0;
+            byte typ = 0;
+            short pow = powerOverride ?? (short)0;
+            if (!conceal && kind != PublicEventKind.WeatherApply)
+            {
+                cardId = card.Status.CardId;
+                fac = (byte)Math.Clamp((int)card.Status.Faction, 0, 7);
+                grp = (byte)Math.Clamp((int)card.Status.Group, 0, 5);
+                typ = (byte)Math.Clamp((int)card.Status.Type, 0, 3);
+                if (!powerOverride.HasValue)
+                {
+                    pow = card.Status.Type == CardType.Unit
+                        ? (short)Math.Clamp(card.Status.Strength + card.Status.HealthStatus, -1000, 1000)
+                        : (short)0;
+                }
+            }
+
+            PublicHistoryV5.Add(new PublicTurnEvent(
+                ++_publicEventSeqV5, round, turn, (byte)actorSeat, kind, cardId,
+                fac, grp, typ, pow, rIdx, scoreDiffP0, hActor, hOther, false));
+        }
+
+        public void RecordPublicChainPlay(int actorSeat, GameCard card, RowPosition targetRow)
+        {
+            if (card == null || ReferenceEquals(card, _currentRootPlayCard)) return;
+            bool concealed = card.Status == null || card.Status.Conceal || card.Status.IsConcealCard;
+            RecordPublicEvent(actorSeat, concealed ? PublicEventKind.ConcealedPlay : PublicEventKind.PlayChain, concealed ? null : card, targetRow);
+        }
         public GameDeck[] PlayerBaseDeck { get; set; } = new GameDeck[2];
         public Player[] Players { get; set; } = new Player[2]; //玩家数据传输/
         public bool[] IsPlayersLeader { get; set; } = { true, true };//玩家领袖是否可用/
@@ -33,6 +150,9 @@ namespace Cynthia.Card.Server
         public TwoPlayer GameRound { get; set; }//谁的的回合----
         public int RoundCount { get; set; } = 0;//有效比分的回合数
         public int CurrentRoundCount { get; set; } = 0;//当前小局
+        public bool CoinBidCompleted { get; private set; } = false;
+        public bool IsCoinBidInProgress { get; private set; } = false;
+        public bool IsCoinPubliclyRevealed { get; private set; } = false;
         public int[] PlayersWinCount { get; set; } = new int[2] { 0, 0 };//玩家胜利场数/
         public int[][] PlayersRoundResult { get; set; } = new int[3][];//三局r1 r2 r3
         public IList<GameCard>[] PlayersDeck { get; set; } = new IList<GameCard>[2];//玩家卡组/
@@ -185,11 +305,20 @@ namespace Cynthia.Card.Server
                 // System-owned opening bid artwork is always premium, independent of either wallet.
                 selectList.Add(new CardStatus(cardId) { Name = i.ToString(), Strength = i, IsPremium = true });
             }
-            var task1 = GetSelectMenuCards(Player1Index, selectList, isCanOver: false, title: "请选择你认为后手价值的点数");
-            var task2 = GetSelectMenuCards(Player2Index, selectList, isCanOver: false, title: "请选择你认为后手价值的点数");
-            await Task.WhenAll(task1, task2);
-            var result1 = task1.Result[0] + Balance.ComparePointMin;
-            var result2 = task2.Result[0] + Balance.ComparePointMin;
+            IsCoinBidInProgress = true;
+            int result1, result2;
+            try
+            {
+                var task1 = GetSelectMenuCards(Player1Index, selectList, isCanOver: false, title: "请选择你认为后手价值的点数");
+                var task2 = GetSelectMenuCards(Player2Index, selectList, isCanOver: false, title: "请选择你认为后手价值的点数");
+                await Task.WhenAll(task1, task2);
+                result1 = task1.Result[0] + Balance.ComparePointMin;
+                result2 = task2.Result[0] + Balance.ComparePointMin;
+            }
+            finally
+            {
+                IsCoinBidInProgress = false;
+            }
             if (result1 > result2)
             {
                 GameRound = TwoPlayer.Player2;
@@ -202,8 +331,11 @@ namespace Cynthia.Card.Server
             playerIndex = GameRound.ToPlayerIndex(this);
             RedCoin[0] = playerIndex;
             balancePoint = Math.Max(result2, result1);
+            CoinBidCompleted = true;
             if (balancePoint != 0)
             {
+                // Non-zero winning bid places the Balance card visibly on the first-mover's board before R1 mulligan.
+                IsCoinPubliclyRevealed = true;
                 // Console.WriteLine("land set to" + balancePoint);
                 var newCard = await CreateCard(cardId, playerIndex, new CardLocation(RowPosition.MyRow1, 0), false);
                 newCard.Status.Strength = balancePoint;
@@ -427,6 +559,7 @@ namespace Cynthia.Card.Server
                 }
                 RoundCount++;//有效回合的总数
                 CurrentRoundCount++;//当前回合
+                _publicTurnInRound = 0;
                 if (CurrentRoundCount <= 2)
                 {
                     RedCoin[CurrentRoundCount] = GameRound.ToPlayerIndex(this);
@@ -473,9 +606,17 @@ namespace Cynthia.Card.Server
                 return;
             }
             //清理天气
-            foreach (var row in GameRowEffect.SelectMany(x => x))
+            _inBigRoundEndCleanup = true;
+            try
             {
-                await row.SetStatus<NoneStatus>();
+                foreach (var row in GameRowEffect.SelectMany(x => x))
+                {
+                    await row.SetStatus<NoneStatus>();
+                }
+            }
+            finally
+            {
+                _inBigRoundEndCleanup = false;
             }
             //-+/*/展示信息
             await Task.WhenAll(Players[Player1Index].SendAsync(ServerOperationType.BigRoundSetMessage, RoundCount <= 1 ? "第 2 小局开始!" : "决胜局开始!")
@@ -506,7 +647,8 @@ namespace Cynthia.Card.Server
             await SendEvent(new AfterTurnStart(playerIndex));
             //888888888888888888888888888888888888888888888888888888888888888888888888
             //----------------------------------------------------
-            //这是硬币动画
+            //这是硬币动画 (H5: coin order is now publicly revealed to both players, reconnects, spectators, and AI)
+            IsCoinPubliclyRevealed = true;
             await Players[playerIndex].SendAsync(ServerOperationType.SetCoinInfo, true);
             await Players[AnotherPlayer(playerIndex)].SendAsync(ServerOperationType.SetCoinInfo, false);
             if (!IsPlayersPass[playerIndex])
@@ -523,6 +665,8 @@ namespace Cynthia.Card.Server
             }
             else if (PlayersHandCard[playerIndex].Count + (IsPlayersLeader[playerIndex] ? 1 : 0) == 0)
             {//如果没有手牌,强制pass
+                _publicTurnInRound++;
+                RecordPublicEvent(playerIndex, PublicEventKind.Pass, null, RowPosition.Banish, isForcedPass: true);
                 IsPlayersPass[playerIndex] = true;
                 await SetPassInfo();
                 //888888888888888888888888888888888888888888888888888888888888888888888888
@@ -555,8 +699,14 @@ namespace Cynthia.Card.Server
             }
             if (IsSettled) return false;
 
+            int rIdxCur = Math.Clamp(CurrentRoundCount, 0, 2);
+            VoluntaryPlayOrPassTurns[rIdxCur][playerIndex]++;
+
             if (roundInfo.IsPass)
             {//Pass时候执行
+                VoluntaryPassedInRound[rIdxCur][playerIndex] = true;
+                _publicTurnInRound++;
+                RecordPublicEvent(playerIndex, PublicEventKind.Pass, null, RowPosition.Banish, isForcedPass: false);
                 IsPlayersPass[playerIndex] = true;
                 await SetPassInfo();
                 //判断对手是否pass
@@ -589,6 +739,9 @@ namespace Cynthia.Card.Server
             //双方轮流进行游戏
             //1.根据GamRound进行一次流程
             await SendEvent(new BeforeRoundStart(RoundCount));
+            int pmSlot = Math.Clamp(CurrentRoundCount, 0, 2);
+            PostMulliganHandP0[pmSlot] = PlayersHandCard[0].Count;
+            PostMulliganHandP1[pmSlot] = PlayersHandCard[1].Count;
             if (player1Mulligan == 3 & player2Mulligan == 3)
             {
                 var redIndex = RedCoin[0];
@@ -619,23 +772,39 @@ namespace Cynthia.Card.Server
         public async Task RoundPlayCard(int playerIndex, RoundInfo cardInfo, bool autoUpdateCemetery = true, bool autoUpdateDeck = true)//哪一位玩家,打出第几张手牌,打到了第几排,第几列
         {   //获取卡牌,手牌或者领袖,将那个GameCard存起来
             var card = cardInfo.HandCardIndex == -1 ? PlayersLeader[playerIndex][0] : PlayersHandCard[playerIndex][cardInfo.HandCardIndex];
+            _publicTurnInRound++;
+            var rootKind = cardInfo.CardLocation.RowPosition == RowPosition.MyCemetery
+                ? PublicEventKind.Discard
+                : (cardInfo.HandCardIndex == -1
+                    ? PublicEventKind.PlayLeader
+                    : ((card.Status.IsConcealCard || card.Status.Conceal) ? PublicEventKind.ConcealedPlay : PublicEventKind.PlayCard));
+            RecordPublicEvent(playerIndex, rootKind, rootKind == PublicEventKind.ConcealedPlay ? null : card, cardInfo.CardLocation.RowPosition);
             //如果打出的是领袖,那么设定领袖已经被打出
             if (cardInfo.HandCardIndex == -1)
                 IsPlayersLeader[playerIndex] = false;
-            //如果是直接丢墓地,触发丢墓地方法
-            if (cardInfo.CardLocation.RowPosition == RowPosition.MyCemetery)
-                await card.Effect.Discard(card);
-            else
-            {   //如果是法术,使用,如果是单位,打出
-                if (cardInfo.CardLocation.RowPosition == RowPosition.SpecialPlace)
-                    await card.Effect.CardUse();
+            var prevRoot = _currentRootPlayCard;
+            _currentRootPlayCard = card;
+            try
+            {
+                //如果是直接丢墓地,触发丢墓地方法
+                if (cardInfo.CardLocation.RowPosition == RowPosition.MyCemetery)
+                    await card.Effect.Discard(card);
                 else
-                    await card.Effect.Play(cardInfo.CardLocation);
-                await ClearPendingCards(playerIndex);
-                if (autoUpdateCemetery)
-                    await SetCemeteryInfo();
-                if (autoUpdateDeck)
-                    await SetDeckInfo();
+                {   //如果是法术,使用,如果是单位,打出
+                    if (cardInfo.CardLocation.RowPosition == RowPosition.SpecialPlace)
+                        await card.Effect.CardUse();
+                    else
+                        await card.Effect.Play(cardInfo.CardLocation);
+                    await ClearPendingCards(playerIndex);
+                    if (autoUpdateCemetery)
+                        await SetCemeteryInfo();
+                    if (autoUpdateDeck)
+                        await SetDeckInfo();
+                }
+            }
+            finally
+            {
+                _currentRootPlayCard = prevRoot;
             }
         }
 
@@ -906,7 +1075,18 @@ namespace Cynthia.Card.Server
                     {
                         SelectList = selectList.Select(card =>
                         {
-                            return (!isEnemyBack || card.PlayerIndex == playerIndex) ? card.Status : new CardStatus(card.Status.DeckFaction);// { DeckFaction = card.Status.DeckFaction, IsCardBack = true };
+                            if (card.PlayerIndex == playerIndex)
+                                return card.Status;
+                            if (isEnemyBack)
+                            {
+                                var back = new CardStatus(card.Status.DeckFaction);
+                                back.CardRow = card.Status.CardRow.Mirror();
+                                return back;
+                            }
+                            var enemyCopy = new CardStatus();
+                            enemyCopy.CopyCurrentStateFrom(card.Status);
+                            enemyCopy.CardRow = card.Status.CardRow.Mirror();
+                            return enemyCopy;
                         }).ToList(),
                         SelectCount = selectCount,
                         IsCanOver = isCanOver,
@@ -1373,6 +1553,11 @@ namespace Cynthia.Card.Server
                 EnemyCemeteryCount = PlayersCemetery[enemyPlayerIndex].Count(),
             };
         }
+        private CardStatus GetLeaderStatusOrNull(int playerIdx)
+        {
+            var list = PlayersLeader[playerIdx];
+            return (list != null && list.Count > 0) ? list[0].Status : null;
+        }
         public GameInfomation GetCardsInfo(TwoPlayer player)
         {
             var myPlayerIndex = (player == TwoPlayer.Player1 ? Player1Index : Player2Index);
@@ -1381,8 +1566,8 @@ namespace Cynthia.Card.Server
             {
                 IsMyLeader = IsPlayersLeader[myPlayerIndex],
                 IsEnemyLeader = IsPlayersLeader[enemyPlayerIndex],
-                MyLeader = PlayersLeader[myPlayerIndex][0].Status,
-                EnemyLeader = PlayersLeader[enemyPlayerIndex][0].Status,
+                MyLeader = GetLeaderStatusOrNull(myPlayerIndex),
+                EnemyLeader = GetLeaderStatusOrNull(enemyPlayerIndex),
                 MyHandCard = PlayersHandCard[myPlayerIndex].Select(x => x.Status),
                 MyStay = PlayersStay[myPlayerIndex].Select(x => x.Status),
                 EnemyStay = PlayersStay[enemyPlayerIndex].Select(x => x.Status),
@@ -1498,8 +1683,8 @@ namespace Cynthia.Card.Server
                 EnemyWinCount = PlayersWinCount[enemyPlayerIndex],
                 IsMyLeader = IsPlayersLeader[myPlayerIndex],
                 IsEnemyLeader = IsPlayersLeader[enemyPlayerIndex],
-                MyLeader = PlayersLeader[myPlayerIndex][0].Status,
-                EnemyLeader = PlayersLeader[enemyPlayerIndex][0].Status,
+                MyLeader = GetLeaderStatusOrNull(myPlayerIndex),
+                EnemyLeader = GetLeaderStatusOrNull(enemyPlayerIndex),
                 EnemyName = Players[enemyPlayerIndex].PlayerName,
                 MyName = Players[myPlayerIndex].PlayerName,
                 EnemyAvatar = Players[enemyPlayerIndex].CurrentAvatar,
@@ -1553,8 +1738,8 @@ namespace Cynthia.Card.Server
                 EnemyWinCount = PlayersWinCount[Player2Index],
                 IsMyLeader = IsPlayersLeader[Player1Index],
                 IsEnemyLeader = IsPlayersLeader[Player2Index],
-                MyLeader = PlayersLeader[Player1Index][0].Status,
-                EnemyLeader = PlayersLeader[Player2Index][0].Status,
+                MyLeader = GetLeaderStatusOrNull(Player1Index),
+                EnemyLeader = GetLeaderStatusOrNull(Player2Index),
                 EnemyName = Players[Player2Index].PlayerName,
                 MyName = Players[Player1Index].PlayerName,
                 EnemyAvatar = Players[Player2Index].CurrentAvatar,
@@ -1591,8 +1776,8 @@ namespace Cynthia.Card.Server
             {
                 IsMyLeader = IsPlayersLeader[Player1Index],
                 IsEnemyLeader = IsPlayersLeader[Player2Index],
-                MyLeader = PlayersLeader[Player1Index][0].Status,
-                EnemyLeader = PlayersLeader[Player2Index][0].Status,
+                MyLeader = GetLeaderStatusOrNull(Player1Index),
+                EnemyLeader = GetLeaderStatusOrNull(Player2Index),
                 // For spectators, show both players' hands fully visible
                 MyHandCard = PlayersHandCard[Player1Index].Select(x => x.Status),
                 EnemyHandCard = PlayersHandCard[Player2Index].Select(x => x.Status),
@@ -1610,6 +1795,10 @@ namespace Cynthia.Card.Server
         //--------------------------------------
         public Task ShowWeatherApply(int playerIndex, RowPosition row, RowStatus type)
         {
+            if (!_inBigRoundEndCleanup)
+            {
+                RecordPublicEventV5(playerIndex, PublicEventKind.WeatherApply, null, row, hideCardIdentity: true, powerOverride: (short)type);
+            }
             return Task.WhenAll(Players[playerIndex].SendAsync(ServerOperationType.ShowWeatherApply, row, type),
                                 Players[AnotherPlayer(playerIndex)].SendAsync(ServerOperationType.ShowWeatherApply, row.Mirror(), type));
         }
@@ -1643,8 +1832,8 @@ namespace Cynthia.Card.Server
         {
             // await Debug("刷新了卡牌设置");
             // await Debug($"卡牌名称是:{card.Status.Name},生命状态是:{card.Status.HealthStatus}");
-            //如果处于敌方场地
-            var isBack = (card.Status.CardRow.IsOnPlace() && card.Status.Conceal) || (card.PlayerIndex != playerIndex && card.Status.CardRow.IsOnStay() && card.Status.IsConcealCard);
+            //如果处于敌方场地 (B2 fix: only opponent sees CardBack for Conceal; owner retains real CardStatus with Conceal=true, matching GetAllInfo & ForkExact!)
+            var isBack = (card.PlayerIndex != playerIndex) && ((card.Status.CardRow.IsOnPlace() && card.Status.Conceal) || (card.Status.CardRow.IsOnStay() && card.Status.IsConcealCard));
             if (card.PlayerIndex != playerIndex) isBack |= (card.Status.CardRow.IsInHand() && (!card.Status.IsReveal));
             await Players[playerIndex].SendAsync
             (
@@ -1676,19 +1865,40 @@ namespace Cynthia.Card.Server
         public async Task ShowCardMove(CardLocation location, GameCard card, bool refresh = true, bool refreshPoint = false, bool isShowEnemyBack = false, bool autoUpdateCemetery = true, bool autoUpdateDeck = true)
         {
             var isFromHide = card.Status.CardRow.IsInBack();
-            var isShowPlayerIndexBack = (!location.RowPosition.IsMyRow() && isShowEnemyBack) || card.Status.Conceal;
-            var isShowAnotherPlayerBack = (location.RowPosition.IsMyRow() && isShowEnemyBack) || card.Status.Conceal || (card.Status.IsConcealCard && !location.RowPosition.IsOnPlace());
+            var srcRowBefore = card.Status.CardRow;
+            var srcWasPubliclyVisible = (srcRowBefore.IsOnPlace() && !card.Status.Conceal)
+                || srcRowBefore.IsInCemetery()
+                || (srcRowBefore.IsOnStay() && !card.Status.IsConcealCard && !card.Status.Conceal)
+                || (srcRowBefore.IsInHand() && card.Status.IsReveal);
+            // B2 fix: visibility of a card entering hand/zone must use its FINAL destination owner (destOwnerIndex),
+            // not the pre-move card.PlayerIndex (fixes Amnesty & steal-to-hand showing CardBack to the receiver!).
+            var destOwnerIndex = location.RowPosition.IsMyRow() ? card.PlayerIndex : AnotherPlayer(card.PlayerIndex);
+            var anotherPlayer = AnotherPlayer(card.PlayerIndex);
+            if (location.RowPosition.IsInHand() && (srcRowBefore.IsOnPlace() || srcRowBefore.IsInCemetery() || srcRowBefore.IsOnStay()))
+            {
+                RecordPublicEventV5(destOwnerIndex, PublicEventKind.BounceToHand, srcWasPubliclyVisible ? card : null, srcRowBefore, hideCardIdentity: !srcWasPubliclyVisible);
+            }
+            else if (location.RowPosition.IsInDeck() && !srcRowBefore.IsNone() && !srcRowBefore.IsInDeck() && !IsPlayersMulligan[destOwnerIndex])
+            {
+                RecordPublicEventV5(destOwnerIndex, PublicEventKind.ShuffleToDeck, srcWasPubliclyVisible ? card : null, srcRowBefore, hideCardIdentity: !srcWasPubliclyVisible);
+            }
+            var isShowPlayerIndexBack = (!location.RowPosition.IsMyRow() && isShowEnemyBack)
+                || (destOwnerIndex != card.PlayerIndex && card.Status.Conceal)
+                || (card.Status.IsConcealCard && !location.RowPosition.IsOnPlace() && destOwnerIndex != card.PlayerIndex);
+            var isShowAnotherPlayerBack = (location.RowPosition.IsMyRow() && isShowEnemyBack)
+                || (destOwnerIndex != anotherPlayer && card.Status.Conceal)
+                || (card.Status.IsConcealCard && !location.RowPosition.IsOnPlace() && destOwnerIndex != anotherPlayer);
             await SendCardMove(card.PlayerIndex, new MoveCardInfo()
             {
                 Source = GetCardLocation(card.PlayerIndex, card),
                 Target = location,
-                Card = isShowPlayerIndexBack ? card.Status.CreateBackCard() : (refresh ? ((card.TagetIsShowBack(location, card.PlayerIndex, card.PlayerIndex)) ? card.Status.CreateBackCard() : card.Status) : (isFromHide ? card.Status.CreateBackCard() : null))
+                Card = isShowPlayerIndexBack ? card.Status.CreateBackCard() : (refresh ? ((card.TagetIsShowBack(location, destOwnerIndex, card.PlayerIndex)) ? card.Status.CreateBackCard() : card.Status) : (isFromHide ? card.Status.CreateBackCard() : null))
             });
-            await SendCardMove(AnotherPlayer(card.PlayerIndex), new MoveCardInfo()
+            await SendCardMove(anotherPlayer, new MoveCardInfo()
             {
-                Source = GetCardLocation(AnotherPlayer(card.PlayerIndex), card),
+                Source = GetCardLocation(anotherPlayer, card),
                 Target = new CardLocation() { RowPosition = location.RowPosition.Mirror(), CardIndex = location.CardIndex },
-                Card = isShowAnotherPlayerBack ? card.Status.CreateBackCard() : (refresh ? (card.TagetIsShowBack(location, card.PlayerIndex, AnotherPlayer(card.PlayerIndex)) ? card.Status.CreateBackCard() : card.Status) : (isFromHide ? card.Status.CreateBackCard() : null))
+                Card = isShowAnotherPlayerBack ? card.Status.CreateBackCard() : (refresh ? (card.TagetIsShowBack(location, destOwnerIndex, anotherPlayer) ? card.Status.CreateBackCard() : card.Status) : (isFromHide ? card.Status.CreateBackCard() : null))
             });
             //var row = RowToList(card.PlayerIndex, card.Status.CardRow);
             var target = RowToList(card.PlayerIndex, location.RowPosition);
@@ -2107,6 +2317,27 @@ namespace Cynthia.Card.Server
         //发送事件时
         public async Task<TEvent> SendEvent<TEvent>(TEvent @event) where TEvent : Event
         {
+            if (@event is AfterCardReveal rev && rev.Target != null)
+            {
+                RecordPublicEventV5(rev.Target.PlayerIndex, PublicEventKind.RevealCard, rev.Target, RowPosition.MyHand);
+            }
+            else if (@event is BeforeCardBanish ban && ban.Target != null && ban.Target.Status?.CardId != CardId.LandOfAThousandFables)
+            {
+                var brp = ban.BanishLocation?.RowPosition ?? ban.Target.Status.CardRow;
+                bool pubVis = (brp.IsOnPlace() && !ban.Target.Status.Conceal)
+                    || brp.IsInCemetery()
+                    || (brp.IsOnStay() && !ban.Target.Status.Conceal)
+                    || (brp.IsInHand() && ban.Target.Status.IsReveal);
+                RecordPublicEventV5(ban.Target.PlayerIndex, PublicEventKind.Banish, pubVis ? ban.Target : null, brp, hideCardIdentity: !pubVis);
+            }
+            else if (@event is AfterCardAmbush amb && amb.Target != null)
+            {
+                RecordPublicEventV5(amb.Target.PlayerIndex, PublicEventKind.AmbushFlip, amb.Target, amb.Target.Status.CardRow);
+            }
+            else if (@event is AfterCardDiscard disc && disc.Target != null && !ReferenceEquals(disc.Target, _currentRootPlayCard))
+            {
+                RecordPublicEventV5(disc.Target.PlayerIndex, PublicEventKind.Discard, disc.Target, RowPosition.MyCemetery);
+            }
             //卡牌
             async Task task()
             {
@@ -2200,8 +2431,11 @@ namespace Cynthia.Card.Server
                 Operation.Create(ServerOperationType.SetMyDeck, PlayersDeck[playerIndex].Select(x => x.Status).OrderBy(x => x.CardId).OrderByDescending(x => x.Group).ThenByDescending(x => x.Strength).ToList()),
                 Operation.Create(ServerOperationType.SetMyCemetery, PlayersCemetery[playerIndex].Select(x => x.Status).ToList()),
                 Operation.Create(ServerOperationType.SetEnemyCemetery, PlayersCemetery[AnotherPlayer(playerIndex)].Select(x => x.Status).ToList()),
-                Operation.Create(ServerOperationType.SetCoinInfo, GameRound.ToPlayerIndex(this) == playerIndex)
             };
+            if (IsCoinPubliclyRevealed)
+            {
+                snapshot.Add(Operation.Create(ServerOperationType.SetCoinInfo, GameRound.ToPlayerIndex(this) == playerIndex));
+            }
             List<Operation<ServerOperationType>> pending;
             lock (_pendingRequests[playerIndex])
             {
@@ -2263,18 +2497,21 @@ namespace Cynthia.Card.Server
             // Send coin information if the game has started
             // The coin shows who goes first in the current round
             // RedCoin array stores who has the coin for each round (index 0, 1, 2)
-            if (CurrentRoundCount >= 0 && CurrentRoundCount < 3 && RedCoin[CurrentRoundCount] != 0)
+            if (IsCoinPubliclyRevealed)
             {
-                // Determine who has the coin in the current round
-                int coinPlayerIndex = RedCoin[CurrentRoundCount];
-                bool player1HasCoin = (coinPlayerIndex == Player1Index);
-                await viewer.SendAsync(ServerOperationType.SetCoinInfo, player1HasCoin);
-            }
-            else if (RedCoin[0] == Player1Index || RedCoin[0] == Player2Index)
-            {
-                // Fallback: use round 1 coin info if current round info not available
-                bool player1HasCoin = (RedCoin[0] == Player1Index);
-                await viewer.SendAsync(ServerOperationType.SetCoinInfo, player1HasCoin);
+                if (CurrentRoundCount >= 0 && CurrentRoundCount < 3 && RedCoin[CurrentRoundCount] != 0)
+                {
+                    // Determine who has the coin in the current round
+                    int coinPlayerIndex = RedCoin[CurrentRoundCount];
+                    bool player1HasCoin = (coinPlayerIndex == Player1Index);
+                    await viewer.SendAsync(ServerOperationType.SetCoinInfo, player1HasCoin);
+                }
+                else if (RedCoin[0] == Player1Index || RedCoin[0] == Player2Index)
+                {
+                    // Fallback: use round 1 coin info if current round info not available
+                    bool player1HasCoin = (RedCoin[0] == Player1Index);
+                    await viewer.SendAsync(ServerOperationType.SetCoinInfo, player1HasCoin);
+                }
             }
             
             // Send any pending operations that need to be resent (like mulligan or select menu operations)

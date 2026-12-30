@@ -74,6 +74,7 @@ namespace Cynthia.Card
             var result = await CardUseStart();
             //历史卡牌
             Game.HistoryList.Add((Card.PlayerIndex, Card));
+            Game.RecordPublicChainPlay(Card.PlayerIndex, Card, RowPosition.SpecialPlace);
             Game.TurnCardPlayedNum ++;
             if (result)
             {
@@ -189,8 +190,9 @@ namespace Cynthia.Card
                         await Game.ShowCardBreakEffect(Card, type);
                         var row = Game.RowToList(Card.PlayerIndex, Card.Status.CardRow);
                         var target = Game.RowToList(Card.PlayerIndex, RowPosition.MyCemetery);
-                        await Game.LogicCardMove(Card, target, 0);
+                        await Game.LogicCardMove(Card, target, 0, autoUpdateCemetery: false);
                         Repair();
+                        await Game.SetCemeteryInfo(Card.PlayerIndex);
                         await Game.AddTask((Func<Task>)sendEventTask);
                     });
                 }
@@ -219,8 +221,10 @@ namespace Cynthia.Card
                             return;
                         }
                         //2.移动到墓地并且恢复
-                        await Game.ShowCardMove(new CardLocation() { RowPosition = RowPosition.MyCemetery, CardIndex = 0 }, Card, autoUpdateCemetery: !isRoundEnd);//如果是收场,进行统一处理,这里屏蔽掉更新墓地
+                        await Game.ShowCardMove(new CardLocation() { RowPosition = RowPosition.MyCemetery, CardIndex = 0 }, Card, autoUpdateCemetery: false);//如果是收场,进行统一处理,这里屏蔽掉更新墓地
                         Repair();
+                        if (!isRoundEnd)
+                            await Game.SetCemeteryInfo(Card.PlayerIndex);
                         //3.遗愿和事件
                         await Game.AddTask((Func<Task>)sendEventTask);
                     });
@@ -291,6 +295,7 @@ namespace Cynthia.Card
         //使卡牌"放逐"
         public virtual async Task Banish()
         {
+            if (Card.Status.CardRow == RowPosition.Banish) return;
             var banishPosition = Game.GetCardLocation(Card);
             await Game.SendEvent(new BeforeCardBanish(Card, banishPosition));
             //需要补充
@@ -299,7 +304,8 @@ namespace Cynthia.Card
                 await Game.ShowCardBreakEffect(Card, CardBreakEffectType.Banish);
             }
             var list = Game.RowToList(Card.PlayerIndex, Card.Status.CardRow);
-            list.RemoveAt(list.IndexOf(Card));
+            var idx = list?.IndexOf(Card) ?? -1;
+            if (idx >= 0) list.RemoveAt(idx);
             //所在排为放逐
             Card.Status.CardRow = RowPosition.Banish;
             await Game.SetCountInfo();
@@ -351,6 +357,7 @@ namespace Cynthia.Card
             {
                 await Game.ShowCardOn(Card);
                 await Game.ShowCardMove(location, Card);
+                await Game.SetPointInfo();
                 await Game.ClientDelay(400);
             }
             return (isSpying, IsReveal);//有没有间谍呢
@@ -389,7 +396,11 @@ namespace Cynthia.Card
             }
             //8888888888888888888888888888888888888888888888888888888888888888888888
             if (!isMoveInfo.isMove)
+            {
                 Game.HistoryList.Add((isSpying ? AnotherPlayer : Card.PlayerIndex, Card));
+                if (isPlayed)
+                    Game.RecordPublicChainPlay(isSpying ? AnotherPlayer : Card.PlayerIndex, Card, Card.Status.CardRow);
+            }
             //-----------------------------------------
             //大概,判断天气陷阱一类的(血月坑陷)(已经交给游戏事件处理)
         }
@@ -519,8 +530,8 @@ namespace Cynthia.Card
             //如果有护盾，取消这一次的伤害
             if (Card.Status.IsShield)
             {
-                await Game.ShowSetCard(Card);
                 Card.Status.IsShield = false;
+                await Game.ShowSetCard(Card);
                 return;
             }
 
@@ -810,13 +821,22 @@ namespace Cynthia.Card
         public virtual async Task Drain(int num, GameCard target)//汲食
         {
             if (Card.Status.CardRow == RowPosition.Banish || Card.Status.CardRow.IsInCemetery() || Card.IsDead) return;
+            if (target == null || target.IsDead || target.Status.CardRow == RowPosition.Banish || target.Status.CardRow.IsInCemetery()) return;
             var tagetNum = target.Status.Strength + target.Status.HealthStatus;
             num = num > tagetNum ? tagetNum : num;
+            if (num <= 0) return;
+            bool hadShield = target.Status.IsShield;
+            int beforePts = target.Status.Strength + target.Status.HealthStatus;
             await target.Effect.Damage(num, Card, BulletType.RedLight, true);//造成穿透伤害
-            await Boost(num, Card);
+            int afterPts = target.Status.CardRow.IsOnPlace() ? System.Math.Max(0, target.Status.Strength + target.Status.HealthStatus) : 0;
+            int actual = (hadShield && !target.Status.IsShield && target.Status.CardRow.IsOnPlace())
+                ? 0
+                : System.Math.Max(0, System.Math.Min(num, beforePts - afterPts));
+            if (actual <= 0) return;
+            await Boost(actual, Card);
             //8888888888888888888888888888888888888888888888888888888888888888888888
             //汲食,应该触发对应事件<暂未定义,待补充>
-            await Game.SendEvent(new AfterCardDrain(Card, num, target));
+            await Game.SendEvent(new AfterCardDrain(Card, actual, target));
             //8888888888888888888888888888888888888888888888888888888888888888888888
         }
         public virtual async Task Ambush(Func<Task> ambushEffect = null)//伏击
@@ -824,6 +844,7 @@ namespace Cynthia.Card
             ambushEffect ??= async () => { await Task.CompletedTask; };
             if (!(Card.Status.CardRow.IsOnPlace() && Card.Status.Conceal) || Card.IsDead || Card.Status.Type == CardType.Special) return;
             Card.Status.Conceal = false;
+            Card.Status.IsCardBack = false;
             await Game.ShowSetCard(Card);
             await Game.ShowCardOn(Card);
             await Game.ClientDelay(200);
@@ -890,8 +911,9 @@ namespace Cynthia.Card
         }
         public virtual async Task Summon(CardLocation location, GameCard source)//召唤到什么地方
         {   //召唤
+            if (location == null || !location.RowPosition.IsOnPlace()) return;
             var rowCards = Game.RowToList(Card.PlayerIndex, location.RowPosition);
-            if (rowCards.Count >= Game.RowMaxCount || Card.IsDead) return;
+            if (rowCards == null || rowCards.Count >= Game.RowMaxCount || Card.IsDead) return;
             if (location.CardIndex > rowCards.Count)
             {
                 location.CardIndex = rowCards.Count;

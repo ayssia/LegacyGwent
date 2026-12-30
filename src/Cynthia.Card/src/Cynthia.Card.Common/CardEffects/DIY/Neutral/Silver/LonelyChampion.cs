@@ -6,11 +6,11 @@ namespace Cynthia.Card
 {
     [CardEffectId("70133")]//孤独的勇士 LonelyChampion
     public class LonelyChampion : CardEffect, IHandlesEvent<AfterTurnOver>
-    {//回合结束时，若同排没有其他友军单位则获得1点增益；若场上没有其他友军单位则额外获得3点增益。
+    {//休战：每回合结束时，若同排没有其它友军单位，则获得1点增益；若场上没有其它友军单位，则额外获得3点增益。
         public LonelyChampion(GameCard card) : base(card) { }
         public async Task HandleEvent(AfterTurnOver @event)
         {
-            if (@event.PlayerIndex != PlayerIndex || !Card.Status.CardRow.IsOnPlace())
+            if (@event.PlayerIndex != PlayerIndex || !Card.IsAliveOnPlance() || Game.IsPlayersPass.Any(x => x))
             {
                 return;
             }

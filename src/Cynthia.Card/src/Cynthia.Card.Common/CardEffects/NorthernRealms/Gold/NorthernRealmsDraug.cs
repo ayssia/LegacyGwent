@@ -13,7 +13,7 @@ namespace Cynthia.Card
         {
             var row = Card.Status.CardRow;
             var candidates = Game.PlayersCemetery[PlayerIndex]
-                .Where(target => target.CardInfo().CardType == CardType.Unit).ToList();
+                .Where(target => target.CardInfo().CardType == CardType.Unit && target.Status.CardId != CardId.LandOfAThousandFables).ToList();
             var availableSpace = Math.Max(0, Game.RowMaxCount - Game.RowToList(PlayerIndex, row).Count);
             var selectCount = Math.Min(8, Math.Min(availableSpace, candidates.Count));
             if (selectCount == 0) return 0;

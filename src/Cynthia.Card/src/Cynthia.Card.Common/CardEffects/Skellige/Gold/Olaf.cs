@@ -25,6 +25,7 @@ namespace Cynthia.Card
             if (@event.PlayedCard.HasAllCategorie(Categorie.Beast) && @event.PlayedCard.PlayerIndex == Card.PlayerIndex && @event.PlayedCard.CardInfo().CardUseInfo == CardUseInfo.MyRow && @event.PlayedCard != Card)
             {
                 beastnum++;
+                Card.Status.EffectCounter = beastnum;
             }
             await Task.CompletedTask;
         }

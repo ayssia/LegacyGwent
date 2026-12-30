@@ -32,6 +32,7 @@ namespace Cynthia.Card
             if (Card.Effect.Countdown <= 0)
             {
                 _isUse = true;
+                Card.Status.EffectUsedFlag = true;
                 Card.Status.IsCountdown = false;
                 var cards = Game.GetAllCard(AnotherPlayer).Where(x => x.PlayerIndex == AnotherPlayer && x.Status.CardRow.IsOnPlace());
                 foreach (var card in cards)

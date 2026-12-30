@@ -247,8 +247,7 @@ namespace Cynthia.Card
         public static bool TagetIsShowBack(this GameCard card, CardLocation target, int tagetPlayerIndex, int LookplayerIndex)
         {
             if (!target.RowPosition.IsOnRow()) return true;
-            if (tagetPlayerIndex == LookplayerIndex && target.RowPosition.IsOnPlace() && card.Status.Conceal)
-                return true;
+            // B2 fix: owner always retains real CardStatus (with Conceal=true) on their own board, matching GetAllInfo & ForkExact.
             if (tagetPlayerIndex != LookplayerIndex)
             {
                 if (target.RowPosition.IsInHand() && !card.Status.IsReveal)

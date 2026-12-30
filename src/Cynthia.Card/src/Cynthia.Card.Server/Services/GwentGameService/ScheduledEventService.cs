@@ -33,6 +33,16 @@ namespace Cynthia.Card.Server
             var seasonData = await _databaseService.QuerySeasonData();
             // Ensure trinkets for the currently active season are released
             TrinketMap.ReleaseSeasonRewards(seasonData?.seasonalRewards);
+
+            var disableResetEnv = Environment.GetEnvironmentVariable("GWENT_DISABLE_SEASON_RESET");
+            bool disableSeasonReset =
+                string.Equals(disableResetEnv, "1", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(disableResetEnv, "true", StringComparison.OrdinalIgnoreCase);
+            if (disableSeasonReset)
+            {
+                _logger.LogInformation("Season auto-reset disabled via GWENT_DISABLE_SEASON_RESET.");
+                return;
+            }
             
             while (!stoppingToken.IsCancellationRequested)
             {

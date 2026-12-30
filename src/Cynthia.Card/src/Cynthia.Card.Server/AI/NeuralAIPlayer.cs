@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Alsein.Extensions;
 using Cynthia.Card.AI;
+using Cynthia.Card.Server.AI.V3;
+using ServerV5 = Cynthia.Card.Server.AI.V5;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using NLog;
@@ -15,15 +18,26 @@ namespace Cynthia.Card.Server
 {
     /// <summary>
     /// Live fair Neural AI opponent backed by the trained Transformer ONNX model,
-    /// enhanced with strictly fair determinized lookahead search (S2: M0 + 2-ply + R3 exact endgame).
+    /// enhanced with strictly fair determinized lookahead search (S2: d=2, r3d=14, k=8, w=8, sl=2, oppre=1, pw=0.04, g=0.98).
     /// Uses strictly player-visible ClientGameData across all 6 Gwent decision types,
     /// with automatic model hot-reload and graceful fallback to GeraltNovaAI.
     /// </summary>
     public sealed partial class NeuralAIPlayer : AIPlayer
     {
+        private sealed class ModelMetaInfo
+        {
+            public int FeatureVersion = 1;
+            public int EncoderRev = 1;
+            public bool HasBeliefHead;
+            public bool BeliefCalibrated;
+            public float BeliefPosWeight = 4.0f;
+            public float BeliefOddsDivisor => BeliefCalibrated ? 1.0f : BeliefPosWeight;
+        }
+
         private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
         private static readonly object SessionLock = new object();
         private static InferenceSession _sharedSession;
+        private static ModelMetaInfo _sharedMeta = new ModelMetaInfo();
         private static string _loadedModelPath;
         private static DateTime _loadedWriteUtc;
 
@@ -45,12 +59,15 @@ namespace Cynthia.Card.Server
         private static readonly RowPosition[] EnemyRows = { RowPosition.EnemyRow1, RowPosition.EnemyRow2, RowPosition.EnemyRow3 };
 
         private readonly InferenceSession _session;
+        private readonly ModelMetaInfo _modelMeta;
         private readonly int _decisionDelayMs;
         private readonly SearchMode _searchMode;
         private readonly RolloutState _rollout;
         private readonly int _rolloutSeatId;
         private readonly Faction? _forcedMyFaction;
         private readonly Faction? _forcedEnemyFaction;
+        private Faction? _cachedMyFaction;
+        private Faction? _cachedEnemyFaction;
         private GwentServerGame _liveGame;
         private long _searchSeq;
         private int _smallRound = 1;
@@ -58,10 +75,146 @@ namespace Cynthia.Card.Server
         private int _mulliganRemaining = 0;
         private bool _isBlueCoin = false;
         private int _balancePoint = 0;
+        // V2/V3 strictly public observation trackers (matching GwentSim SimAIPlayer)
+        private string _enemyLastPlayedCardId;
+        private string _enemyPrevPlayedCardId;
+        private string _menuTriggerCardId;
+        private short _lastMenuSwitchModeHash = 0;
+        private int _lastMenuSwitchOptionIndex = -1;
+        private float _r1WinnerMe = 0f;
+        private bool _wentFirstThisRound = false;
+        private bool _roundFirstTurnRecorded = false;
+        private bool _r1CoinRecorded = false;
+        private bool _coinBidCompleted = false;
+        private int _enemyBanishedGolds = 0;
+        private int _enemyBanishedSilvers = 0;
+        private int _enemyBanishedCoppers = 0;
+        private int _myBanishedGolds = 0;
+        private int _myBanishedSilvers = 0;
+        private int _myBanishedCoppers = 0;
+        private string _myLeaderCardId;
+        private string _enemyLeaderCardId;
+        private readonly ServerV5.PublicStateTrackerV5 _v5Tracker;
+
+        private static readonly string[] V2InputNames = { "global_ints", "global_floats", "pub_ints", "pub_floats", "pub_valid", "act_ints", "act_floats", "act_valid" };
+        private static readonly string[] V2OutputNamesNoBelief = { "logits", "pub_value" };
+        private static readonly string[] V5InputNames =
+        {
+            "global_ints", "global_floats",
+            "hot_ints", "hot_floats", "hot_valid",
+            "cold_ints", "cold_floats", "cold_valid",
+            "act_ints", "act_floats", "act_valid",
+        };
+        private static readonly RunOptions SharedRunOptions = new RunOptions();
+        private static readonly ThreadLocal<OrtInferScratch> V2Scratch = new ThreadLocal<OrtInferScratch>(() => new OrtInferScratch());
+        private static readonly ThreadLocal<OrtInferScratchV5> V5Scratch = new ThreadLocal<OrtInferScratchV5>(() => new OrtInferScratchV5());
+
+        private sealed class OrtInferScratchV5
+        {
+            public readonly long[] GInts = new long[ServerV5.FeatureSpecV5.GlobalIntDim];
+            public readonly float[] GFloats = new float[ServerV5.FeatureSpecV5.GlobalFloatDim];
+            public readonly long[] GIntShape = { 1, ServerV5.FeatureSpecV5.GlobalIntDim };
+            public readonly long[] GFloatShape = { 1, ServerV5.FeatureSpecV5.GlobalFloatDim };
+            public long[] HotInts = new long[128 * ServerV5.FeatureSpecV5.TokIntDim];
+            public float[] HotFloats = new float[128 * ServerV5.FeatureSpecV5.TokFloatDim];
+            public bool[] HotValid = new bool[128];
+            public readonly long[] HotIntShape = new long[3];
+            public readonly long[] HotFloatShape = new long[3];
+            public readonly long[] HotValidShape = new long[2];
+            public long[] ColdInts = new long[160 * ServerV5.FeatureSpecV5.TokIntDim];
+            public float[] ColdFloats = new float[160 * ServerV5.FeatureSpecV5.TokFloatDim];
+            public bool[] ColdValid = new bool[160];
+            public readonly long[] ColdIntShape = new long[3];
+            public readonly long[] ColdFloatShape = new long[3];
+            public readonly long[] ColdValidShape = new long[2];
+            public long[] ActInts = new long[ServerV5.FeatureSpecV5.MaxActions * ServerV5.FeatureSpecV5.ActIntDim];
+            public float[] ActFloats = new float[ServerV5.FeatureSpecV5.MaxActions * ServerV5.FeatureSpecV5.ActFloatDim];
+            public bool[] ActValid = new bool[ServerV5.FeatureSpecV5.MaxActions];
+            public readonly long[] ActIntShape = new long[3];
+            public readonly long[] ActFloatShape = new long[3];
+            public readonly long[] ActValidShape = new long[2];
+            public readonly OrtValue[] Inputs = new OrtValue[11];
+
+            public void EnsureHotCapacity(int hotLen)
+            {
+                if (hotLen <= HotValid.Length) return;
+                int next = Math.Max(hotLen, HotValid.Length * 2);
+                HotInts = new long[next * ServerV5.FeatureSpecV5.TokIntDim];
+                HotFloats = new float[next * ServerV5.FeatureSpecV5.TokFloatDim];
+                HotValid = new bool[next];
+            }
+
+            public void EnsureColdCapacity(int coldLen)
+            {
+                if (coldLen <= ColdValid.Length) return;
+                int next = Math.Max(coldLen, ColdValid.Length * 2);
+                ColdInts = new long[next * ServerV5.FeatureSpecV5.TokIntDim];
+                ColdFloats = new float[next * ServerV5.FeatureSpecV5.TokFloatDim];
+                ColdValid = new bool[next];
+            }
+
+            public void EnsureActCapacity(int actLen)
+            {
+                if (actLen <= ActValid.Length) return;
+                int next = Math.Max(actLen, ActValid.Length * 2);
+                ActInts = new long[next * ServerV5.FeatureSpecV5.ActIntDim];
+                ActFloats = new float[next * ServerV5.FeatureSpecV5.ActFloatDim];
+                ActValid = new bool[next];
+            }
+        }
+
+        private sealed class OrtInferScratch
+        {
+            public readonly long[] GInts = new long[FeatureSpecV2.GlobalIntDim];
+            public readonly float[] GFloats = new float[FeatureSpecV2.GlobalFloatDim];
+            public readonly long[] GIntShape = { 1, FeatureSpecV2.GlobalIntDim };
+            public readonly long[] GFloatShape = { 1, FeatureSpecV2.GlobalFloatDim };
+            public long[] PubInts = new long[FeatureSpecV2.MaxPubTokensV3 * FeatureSpecV2.TokIntDim];
+            public float[] PubFloats = new float[FeatureSpecV2.MaxPubTokensV3 * FeatureSpecV2.TokFloatDim];
+            public bool[] PubValid = new bool[FeatureSpecV2.MaxPubTokensV3];
+            public readonly long[] PubIntShape = new long[3];
+            public readonly long[] PubFloatShape = new long[3];
+            public readonly long[] PubValidShape = new long[2];
+            public long[] ActInts = new long[FeatureSpecV2.MaxActions * FeatureSpecV2.ActIntDim];
+            public float[] ActFloats = new float[FeatureSpecV2.MaxActions * FeatureSpecV2.ActFloatDim];
+            public bool[] ActValid = new bool[FeatureSpecV2.MaxActions];
+            public readonly long[] ActIntShape = new long[3];
+            public readonly long[] ActFloatShape = new long[3];
+            public readonly long[] ActValidShape = new long[2];
+            public readonly OrtValue[] Inputs = new OrtValue[8];
+
+            public void EnsurePubCapacity(int pubLen)
+            {
+                if (pubLen <= PubValid.Length) return;
+                int next = Math.Max(pubLen, PubValid.Length * 2);
+                PubInts = new long[next * FeatureSpecV2.TokIntDim];
+                PubFloats = new float[next * FeatureSpecV2.TokFloatDim];
+                PubValid = new bool[next];
+            }
+
+            public void EnsureActCapacity(int actLen)
+            {
+                if (actLen <= ActValid.Length) return;
+                int next = Math.Max(actLen, ActValid.Length * 2);
+                ActInts = new long[next * FeatureSpecV2.ActIntDim];
+                ActFloats = new float[next * FeatureSpecV2.ActFloatDim];
+                ActValid = new bool[next];
+            }
+        }
+
+        public int FeatureVersion => _modelMeta.FeatureVersion;
 
         public NeuralAIPlayer(InferenceSession session)
+            : this(session, DetectModelMeta(session))
+        {
+        }
+
+        private NeuralAIPlayer(InferenceSession session, ModelMetaInfo meta)
         {
             _session = session;
+            _modelMeta = meta ?? DetectModelMeta(session);
+            if (_modelMeta.FeatureVersion >= 5)
+                _v5Tracker = new ServerV5.PublicStateTrackerV5();
             var delayEnv = Environment.GetEnvironmentVariable("GWENT_AI_DELAY_MS");
             _decisionDelayMs = int.TryParse(delayEnv, out var ms) ? Math.Clamp(ms, 0, 3000) : 350;
             _searchMode = ParseSearchMode(Environment.GetEnvironmentVariable("GWENT_AI_SEARCH"));
@@ -69,15 +222,30 @@ namespace Cynthia.Card.Server
 
         private NeuralAIPlayer(
             InferenceSession session,
+            ModelMetaInfo meta,
             RolloutState rollout,
             int seatId,
             Faction myFaction,
             Faction enemyFaction,
             int startRound,
             int startTurn,
-            int balancePoint)
+            int balancePoint,
+            bool isBlueCoin = false,
+            float r1WinnerMe = 0f,
+            bool wentFirstThisRound = false,
+            string enemyLastPlay = null,
+            string enemyPrevPlay = null,
+            int enBanG = 0,
+            int enBanS = 0,
+            int enBanC = 0,
+            int myBanG = 0,
+            int myBanS = 0,
+            int myBanC = 0,
+            string myLeaderCardId = null,
+            string enemyLeaderCardId = null)
         {
             _session = session;
+            _modelMeta = meta ?? DetectModelMeta(session);
             _decisionDelayMs = 0;
             _searchMode = SearchMode.Off;
             _rollout = rollout;
@@ -87,11 +255,28 @@ namespace Cynthia.Card.Server
             _smallRound = startRound;
             _turnInRound = startTurn;
             _balancePoint = balancePoint;
-            _isBlueCoin = seatId == rollout.MySeat;
+            _isBlueCoin = isBlueCoin;
+            _r1WinnerMe = r1WinnerMe;
+            _wentFirstThisRound = wentFirstThisRound;
+            _roundFirstTurnRecorded = true;
+            _r1CoinRecorded = true;
+            _coinBidCompleted = true;
+            _enemyLastPlayedCardId = enemyLastPlay;
+            _enemyPrevPlayedCardId = enemyPrevPlay;
+            _enemyBanishedGolds = enBanG;
+            _enemyBanishedSilvers = enBanS;
+            _enemyBanishedCoppers = enBanC;
+            _myBanishedGolds = myBanG;
+            _myBanishedSilvers = myBanS;
+            _myBanishedCoppers = myBanC;
+            _myLeaderCardId = myLeaderCardId;
+            _enemyLeaderCardId = enemyLeaderCardId;
+            if (_modelMeta.FeatureVersion >= 5)
+                _v5Tracker = new ServerV5.PublicStateTrackerV5();
             PlayerName = $"NeuralRollout_S{seatId}";
         }
 
-        internal void AttachGame(GwentServerGame game) => _liveGame = game;
+        public void AttachGame(GwentServerGame game) => _liveGame = game;
 
         public static AIPlayer CreateOrFallback()
         {
@@ -102,13 +287,13 @@ namespace Cynthia.Card.Server
                 return new GeraltNovaAI();
             }
 
-            var session = TryGetOrReloadSession();
+            var (session, meta) = TryGetOrReloadSession();
             if (session == null)
             {
                 Logger.Warn("NeuralAI ONNX model not found; falling back to GeraltNovaAI.");
                 return new GeraltNovaAI();
             }
-            return new NeuralAIPlayer(session);
+            return new NeuralAIPlayer(session, meta);
         }
 
         private static string FindModelPath()
@@ -140,10 +325,45 @@ namespace Cynthia.Card.Server
             return null;
         }
 
-        private static InferenceSession TryGetOrReloadSession()
+        private static ModelMetaInfo DetectModelMeta(InferenceSession session)
+        {
+            var info = new ModelMetaInfo();
+            if (session == null) return info;
+
+            int gfDim = session.InputMetadata.TryGetValue("global_floats", out var gfm) && gfm.Dimensions.Length >= 2
+                ? gfm.Dimensions[1] : FeatureSpec.GlobalFloatDim;
+            int detectedVer = gfDim >= FeatureSpecV2.GlobalFloatDim ? 2 : 1;
+            var meta = session.ModelMetadata?.CustomMetadataMap;
+            if (meta != null && meta.TryGetValue("gwent_feature_version", out var fvStr) && int.TryParse(fvStr, out int fvParsed) && fvParsed >= 1)
+                detectedVer = Math.Max(detectedVer, fvParsed);
+            if (session.InputMetadata.ContainsKey("hot_ints"))
+                detectedVer = Math.Max(detectedVer, 5);
+
+            info.FeatureVersion = detectedVer;
+            int detectedRev = 1;
+            if (meta != null && meta.TryGetValue("gwent_encoder_rev", out var erStr) && !string.IsNullOrWhiteSpace(erStr))
+            {
+                if (string.Equals(erStr, "v3.1", StringComparison.OrdinalIgnoreCase) ||
+                    (int.TryParse(erStr, out int erParsed) && erParsed >= 2))
+                    detectedRev = 2;
+            }
+            info.EncoderRev = detectedRev;
+            info.HasBeliefHead = detectedVer >= 5
+                ? session.OutputMetadata.ContainsKey("belief_hand")
+                : session.OutputMetadata.Count >= 4;
+            info.BeliefCalibrated = meta != null && meta.TryGetValue("gwent_belief_calibrated", out var bcStr) &&
+                (bcStr == "1" || bcStr.Equals("true", StringComparison.OrdinalIgnoreCase));
+            float defaultPw = detectedVer >= 3 ? 2.0f : 4.0f;
+            info.BeliefPosWeight = (meta != null && meta.TryGetValue("gwent_belief_pos_weight", out var pwStr) &&
+                float.TryParse(pwStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float pwParsed) && pwParsed > 0f)
+                ? pwParsed : defaultPw;
+            return info;
+        }
+
+        private static (InferenceSession Session, ModelMetaInfo Meta) TryGetOrReloadSession()
         {
             var path = FindModelPath();
-            if (path == null) return null;
+            if (path == null) return (null, null);
 
             lock (SessionLock)
             {
@@ -154,7 +374,7 @@ namespace Cynthia.Card.Server
                         string.Equals(_loadedModelPath, path, StringComparison.OrdinalIgnoreCase) &&
                         _loadedWriteUtc == writeUtc)
                     {
-                        return _sharedSession;
+                        return (_sharedSession, _sharedMeta);
                     }
 
                     // Copy to memory so training can overwrite gwent_ai.onnx cleanly on Windows without file locking.
@@ -167,16 +387,19 @@ namespace Cynthia.Card.Server
                         GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
                     };
                     var next = new InferenceSession(bytes, opts);
+                    var meta = DetectModelMeta(next);
                     _sharedSession = next;
+                    _sharedMeta = meta;
                     _loadedModelPath = path;
                     _loadedWriteUtc = writeUtc;
-                    Logger.Info("Loaded NeuralAI ONNX model: {0} ({1:N0} bytes, updated {2:u})", path, bytes.Length, writeUtc);
-                    return _sharedSession;
+                    Logger.Info("Loaded NeuralAI ONNX model: {0} ({1:N0} bytes, V{2}, belief={3}, cal={4}, pw={5:F1}, updated {6:u})",
+                        path, bytes.Length, meta.FeatureVersion, meta.HasBeliefHead, meta.BeliefCalibrated, meta.BeliefPosWeight, writeUtc);
+                    return (_sharedSession, _sharedMeta);
                 }
                 catch (Exception ex)
                 {
                     Logger.Error(ex, "Failed to load NeuralAI ONNX model from {0}", path);
-                    return _sharedSession;
+                    return (_sharedSession, _sharedMeta);
                 }
             }
         }
@@ -190,18 +413,50 @@ namespace Cynthia.Card.Server
         private Faction ResolveMyFaction()
         {
             if (_forcedMyFaction.HasValue) return _forcedMyFaction.Value;
-            if (Data.MyLeader != null && Data.MyLeader.Count > 0 && Data.MyLeader[0] != null)
-                return Data.MyLeader[0].Faction;
+            // B3 fix: read authoritative public faction from live game / latched cache so playing Leader never resets faction to Neutral!
+            var gameRef = _rollout?.ForkGame ?? _liveGame;
+            if (gameRef?.PlayersFaction != null)
+            {
+                int mySeat = ResolveMySeat();
+                if (mySeat >= 0 && mySeat < gameRef.PlayersFaction.Length && gameRef.PlayersFaction[mySeat] != Faction.Neutral)
+                {
+                    _cachedMyFaction = gameRef.PlayersFaction[mySeat];
+                    return _cachedMyFaction.Value;
+                }
+            }
+            if (Data.MyLeader != null && Data.MyLeader.Count > 0 && Data.MyLeader[0] != null && Data.MyLeader[0].Faction != Faction.Neutral)
+            {
+                _cachedMyFaction = Data.MyLeader[0].Faction;
+                return _cachedMyFaction.Value;
+            }
+            if (_cachedMyFaction.HasValue) return _cachedMyFaction.Value;
             if (Deck != null && !string.IsNullOrEmpty(Deck.Leader) && GwentMap.CardMap.TryGetValue(Deck.Leader, out var c))
+            {
+                _cachedMyFaction = c.Faction;
                 return c.Faction;
+            }
             return Faction.Neutral;
         }
 
         private Faction ResolveEnemyFaction()
         {
             if (_forcedEnemyFaction.HasValue) return _forcedEnemyFaction.Value;
-            if (Data.EnemyLeader != null && Data.EnemyLeader.Count > 0 && Data.EnemyLeader[0] != null)
-                return Data.EnemyLeader[0].Faction;
+            var gameRef = _rollout?.ForkGame ?? _liveGame;
+            if (gameRef?.PlayersFaction != null)
+            {
+                int enSeat = 1 - ResolveMySeat();
+                if (enSeat >= 0 && enSeat < gameRef.PlayersFaction.Length && gameRef.PlayersFaction[enSeat] != Faction.Neutral)
+                {
+                    _cachedEnemyFaction = gameRef.PlayersFaction[enSeat];
+                    return _cachedEnemyFaction.Value;
+                }
+            }
+            if (Data.EnemyLeader != null && Data.EnemyLeader.Count > 0 && Data.EnemyLeader[0] != null && Data.EnemyLeader[0].Faction != Faction.Neutral)
+            {
+                _cachedEnemyFaction = Data.EnemyLeader[0].Faction;
+                return _cachedEnemyFaction.Value;
+            }
+            if (_cachedEnemyFaction.HasValue) return _cachedEnemyFaction.Value;
             return Faction.Neutral;
         }
 
@@ -210,6 +465,13 @@ namespace Cynthia.Card.Server
             if (_rollout != null && _rollout.ReachedLeaf) return;
             try
             {
+                if (_v5Tracker != null)
+                {
+                    if (!_v5Tracker.StartingAlchemyInitialized && Deck != null && Deck.Deck != null && Deck.Deck.Count > 0)
+                        _v5Tracker.InitFromMyStartingDeck(Deck.Leader, Deck.Deck);
+                    _v5Tracker.OnBeforeServerOperation(Data, operation);
+                }
+
                 var args = operation.Arguments.ToArray();
                 switch (operation.OperationType)
                 {
@@ -244,6 +506,7 @@ namespace Cynthia.Card.Server
 
                     case ServerOperationType.MulliganStart:
                     {
+                        _coinBidCompleted = true;
                         var cards = args[0].ToType<IList<CardStatus>>();
                         var total = args[1].ToType<int>();
                         if (cards != null) Data.MyHandCard = cards.ToList();
@@ -286,13 +549,170 @@ namespace Cynthia.Card.Server
                         return;
 
                     case ServerOperationType.SetCoinInfo:
-                        _isBlueCoin = args[0].ToType<bool>();
+                    {
+                        bool myTurn = args[0].ToType<bool>();
+                        _coinBidCompleted = true;
+                        // H5 fix: _isBlueCoin tracks R1 first-mover only (never overwrite on every turn!)
+                        if (_smallRound == 1 && !_r1CoinRecorded)
+                        {
+                            _isBlueCoin = myTurn;
+                            _r1CoinRecorded = true;
+                        }
+                        if (!_roundFirstTurnRecorded)
+                        {
+                            _wentFirstThisRound = myTurn;
+                            _roundFirstTurnRecorded = true;
+                        }
                         return;
+                    }
 
                     case ServerOperationType.BigRoundShowPoint:
+                    {
+                        if (args.Length > 0)
+                        {
+                            try
+                            {
+                                var info = args[0].ToType<BigRoundInfomation>();
+                                if (info != null)
+                                {
+                                    if (_smallRound == 1)
+                                        _r1WinnerMe = info.GameStatus == GameStatus.Win ? 1f : (info.GameStatus == GameStatus.Lose ? -1f : 0f);
+                                    // H5 fix: derive next-round starter immediately so R2/R3 mulligan sees exact WentFirstThisRound
+                                    if (info.GameStatus == GameStatus.Win) _wentFirstThisRound = true;
+                                    else if (info.GameStatus == GameStatus.Lose) _wentFirstThisRound = false;
+                                    else if (info.GameStatus == GameStatus.Draw) _wentFirstThisRound = !_wentFirstThisRound;
+                                }
+                            }
+                            catch { }
+                        }
                         _smallRound = Math.Min(3, _smallRound + 1);
                         _turnInRound = 0;
+                        _roundFirstTurnRecorded = false;
+                        _menuTriggerCardId = null;
+                        _lastMenuSwitchModeHash = 0;
+                        _lastMenuSwitchOptionIndex = -1;
                         return;
+                    }
+
+                    case ServerOperationType.ShowCardBreakEffect:
+                    {
+                        // M10 fix: CardEffect.Banish() emits ShowCardBreakEffect(..., Banish) before removing card from row
+                        try
+                        {
+                            if (args.Length >= 2)
+                            {
+                                var loc = args[0].ToType<CardLocation>();
+                                var btype = args[1].ToType<CardBreakEffectType>();
+                                if (btype == CardBreakEffectType.Banish && loc != null)
+                                {
+                                    var rp = loc.RowPosition;
+                                    bool isEnemySrc = rp == RowPosition.EnemyRow1 || rp == RowPosition.EnemyRow2 || rp == RowPosition.EnemyRow3 ||
+                                                      rp == RowPosition.EnemyCemetery || rp == RowPosition.EnemyStay || rp == RowPosition.EnemyHand;
+                                    bool isMySrc = rp == RowPosition.MyRow1 || rp == RowPosition.MyRow2 || rp == RowPosition.MyRow3 ||
+                                                   rp == RowPosition.MyCemetery || rp == RowPosition.MyStay || rp == RowPosition.MyHand;
+                                    if ((isEnemySrc || isMySrc) && rp.IsOnRow())
+                                    {
+                                        var row = Data.GetRow(rp);
+                                        if (row != null && loc.CardIndex >= 0 && loc.CardIndex < row.Count)
+                                        {
+                                            var c = row[loc.CardIndex];
+                                            if (c != null && !c.Conceal && !c.IsCardBack && !string.IsNullOrEmpty(c.CardId))
+                                            {
+                                                if (_modelMeta.EncoderRev >= 2 && c.CardId == CardId.LandOfAThousandFables) { }
+                                                else if (isEnemySrc)
+                                                {
+                                                    if (c.Group == Group.Gold) _enemyBanishedGolds++;
+                                                    else if (c.Group == Group.Silver) _enemyBanishedSilvers++;
+                                                    else if (c.Group == Group.Copper) _enemyBanishedCoppers++;
+                                                }
+                                                else
+                                                {
+                                                    if (c.Group == Group.Gold) _myBanishedGolds++;
+                                                    else if (c.Group == Group.Silver) _myBanishedSilvers++;
+                                                    else if (c.Group == Group.Copper) _myBanishedCoppers++;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                        await base.HandleServerOperation(operation);
+                        return;
+                    }
+
+                    case ServerOperationType.CardMove:
+                    {
+                        try
+                        {
+                            var info = args[0].ToType<MoveCardInfo>();
+                            if (info != null)
+                            {
+                                var srcRp = info.Source.RowPosition;
+                                var dstRp = info.Target.RowPosition;
+                                if (dstRp == RowPosition.MyStay && srcRp != RowPosition.MyStay)
+                                {
+                                    _lastMenuSwitchModeHash = 0;
+                                    _lastMenuSwitchOptionIndex = -1;
+                                }
+                                bool stayActive = Data?.MyStay != null && Data.MyStay.Count > 0;
+                                bool fromMyDeckOrCemSummon = (srcRp == RowPosition.MyDeck || srcRp == RowPosition.MyCemetery) && dstRp.IsOnPlace();
+                                bool fromMyTrigger = srcRp == RowPosition.MyHand || srcRp == RowPosition.MyLeader || srcRp == RowPosition.MyStay ||
+                                                     ((srcRp == RowPosition.MyDeck || srcRp == RowPosition.MyCemetery) &&
+                                                      ((dstRp.IsOnPlace() && !(fromMyDeckOrCemSummon && stayActive)) || dstRp == RowPosition.MyStay || dstRp == RowPosition.SpecialPlace));
+                                if (fromMyTrigger && info.Card != null && !info.Card.Conceal && !info.Card.IsCardBack && !string.IsNullOrEmpty(info.Card.CardId))
+                                {
+                                    _menuTriggerCardId = info.Card.CardId;
+                                }
+                                bool fromEnemyOrigin = srcRp == RowPosition.EnemyHand || srcRp == RowPosition.EnemyLeader || srcRp == RowPosition.EnemyStay;
+                                if (fromEnemyOrigin && info.Card != null && !info.Card.Conceal && !info.Card.IsCardBack && !string.IsNullOrEmpty(info.Card.CardId))
+                                {
+                                    if (!string.Equals(_enemyLastPlayedCardId, info.Card.CardId, StringComparison.Ordinal) || srcRp == RowPosition.EnemyHand || srcRp == RowPosition.EnemyLeader)
+                                    {
+                                        _enemyPrevPlayedCardId = _enemyLastPlayedCardId;
+                                        _enemyLastPlayedCardId = info.Card.CardId;
+                                    }
+                                }
+                                if (dstRp == RowPosition.Banish)
+                                {
+                                    bool isEnemySrc = srcRp == RowPosition.EnemyRow1 || srcRp == RowPosition.EnemyRow2 || srcRp == RowPosition.EnemyRow3 ||
+                                                      srcRp == RowPosition.EnemyCemetery || srcRp == RowPosition.EnemyStay || srcRp == RowPosition.EnemyHand;
+                                    bool isMySrc = srcRp == RowPosition.MyRow1 || srcRp == RowPosition.MyRow2 || srcRp == RowPosition.MyRow3 ||
+                                                   srcRp == RowPosition.MyCemetery || srcRp == RowPosition.MyStay || srcRp == RowPosition.MyHand;
+                                    if (isEnemySrc || isMySrc)
+                                    {
+                                        CardStatus c = info.Card;
+                                        if (c == null && srcRp.IsOnRow())
+                                        {
+                                            var row = Data.GetRow(srcRp);
+                                            if (row != null && info.Source.CardIndex >= 0 && info.Source.CardIndex < row.Count)
+                                                c = row[info.Source.CardIndex];
+                                        }
+                                        if (c != null && !c.Conceal && !c.IsCardBack && !string.IsNullOrEmpty(c.CardId))
+                                        {
+                                            if (_modelMeta.EncoderRev >= 2 && c.CardId == CardId.LandOfAThousandFables) { }
+                                            else if (isEnemySrc)
+                                            {
+                                                if (c.Group == Group.Gold) _enemyBanishedGolds++;
+                                                else if (c.Group == Group.Silver) _enemyBanishedSilvers++;
+                                                else if (c.Group == Group.Copper) _enemyBanishedCoppers++;
+                                            }
+                                            else
+                                            {
+                                                if (c.Group == Group.Gold) _myBanishedGolds++;
+                                                else if (c.Group == Group.Silver) _myBanishedSilvers++;
+                                                else if (c.Group == Group.Copper) _myBanishedCoppers++;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                        await base.HandleServerOperation(operation);
+                        return;
+                    }
 
                     default:
                         await base.HandleServerOperation(operation);
@@ -309,14 +729,459 @@ namespace Cynthia.Card.Server
                     catch { }
                     return;
                 }
+                Interlocked.Increment(ref _liveFallbackCount);
                 Logger.Error(ex, "NeuralAI decision failed on {0}; invoking safe fallback.", operation.OperationType);
                 await EmergencyFallbackAsync(operation);
             }
         }
 
+        private int ResolveMySeat()
+        {
+            if (_rollout != null) return _rolloutSeatId;
+            if (_liveGame?.Players != null && _liveGame.Players.Length > 1 && ReferenceEquals(_liveGame.Players[1], this))
+                return 1;
+            return 0;
+        }
+
+        private DecisionContext MakeV2Context()
+        {
+            var gameRef = _rollout?.ForkGame ?? _liveGame;
+            int mySeat = ResolveMySeat();
+            IReadOnlyList<PublicTurnEvent> hist = null;
+            if (_modelMeta.FeatureVersion >= 3 && gameRef?.PublicHistory != null)
+            {
+                hist = gameRef.PublicHistory as IReadOnlyList<PublicTurnEvent> ?? gameRef.PublicHistory.ToList();
+            }
+            bool coinPublic = (_coinBidCompleted || _rollout != null) && gameRef != null && gameRef.IsCoinPubliclyRevealed;
+            int bal = coinPublic ? gameRef.balancePoint : _balancePoint;
+            bool isBlue = coinPublic ? (gameRef.RedCoin[0] == mySeat) : _isBlueCoin;
+            bool wentFirst = coinPublic ? (gameRef.RedCoin[Math.Clamp(_smallRound - 1, 0, 2)] == mySeat) : _wentFirstThisRound;
+            if (Data?.MyLeader != null && Data.MyLeader.Count > 0 && !string.IsNullOrEmpty(Data.MyLeader[0]?.CardId))
+                _myLeaderCardId = Data.MyLeader[0].CardId;
+            else if (string.IsNullOrEmpty(_myLeaderCardId) && gameRef?.PlayerBaseDeck != null && mySeat >= 0 && mySeat < gameRef.PlayerBaseDeck.Length)
+                _myLeaderCardId = gameRef.PlayerBaseDeck[mySeat]?.Leader.CardId;
+            if (Data?.EnemyLeader != null && Data.EnemyLeader.Count > 0 && !string.IsNullOrEmpty(Data.EnemyLeader[0]?.CardId))
+                _enemyLeaderCardId = Data.EnemyLeader[0].CardId;
+            else if (string.IsNullOrEmpty(_enemyLeaderCardId) && gameRef?.PlayerBaseDeck != null && (1 - mySeat) >= 0 && (1 - mySeat) < gameRef.PlayerBaseDeck.Length)
+                _enemyLeaderCardId = gameRef.PlayerBaseDeck[1 - mySeat]?.Leader.CardId;
+            return new DecisionContext
+            {
+                Data = Data,
+                SmallRound = _smallRound,
+                TurnInRound = _turnInRound,
+                MulliganRemaining = _mulliganRemaining,
+                IsBlueCoin = isBlue,
+                BalancePoint = bal,
+                MyFaction = ResolveMyFaction(),
+                EnemyFaction = ResolveEnemyFaction(),
+                EnemyLastPlayedCardId = _enemyLastPlayedCardId,
+                EnemyPrevPlayedCardId = _enemyPrevPlayedCardId,
+                MenuTriggerCardId = _menuTriggerCardId,
+                LastMenuSwitchModeHash = _lastMenuSwitchModeHash,
+                LastMenuSwitchOptionIndex = _lastMenuSwitchOptionIndex,
+                R1WinnerMe = _r1WinnerMe,
+                WentFirstThisRound = wentFirst,
+                EnemyBanishedGolds = _enemyBanishedGolds,
+                EnemyBanishedSilvers = _enemyBanishedSilvers,
+                EnemyBanishedCoppers = _enemyBanishedCoppers,
+                MyBanishedGolds = _myBanishedGolds,
+                MyBanishedSilvers = _myBanishedSilvers,
+                MyBanishedCoppers = _myBanishedCoppers,
+                EncoderRev = _modelMeta.EncoderRev,
+                MyLeaderCardId = _myLeaderCardId,
+                EnemyLeaderCardId = _enemyLeaderCardId,
+                MySeat = mySeat,
+                IncludeHistory = _modelMeta.FeatureVersion >= 3,
+                PublicHistory = hist,
+            };
+        }
+
+        private (float[] Logits, float PubValue, float[] BeliefHand, float[] BeliefDeck) InferV2(EncodedDecision enc, bool wantBelief = false)
+        {
+            int pubLen = Math.Max(1, enc.PubLen);
+            int actLen = Math.Max(1, enc.ActLen);
+
+            var sc = V2Scratch.Value;
+            sc.EnsurePubCapacity(pubLen);
+            sc.EnsureActCapacity(actLen);
+
+            for (int i = 0; i < FeatureSpecV2.GlobalIntDim; i++) sc.GInts[i] = enc.GlobalInts[i];
+            Array.Copy(enc.GlobalFloats, 0, sc.GFloats, 0, FeatureSpecV2.GlobalFloatDim);
+
+            int pubIntCount = pubLen * FeatureSpecV2.TokIntDim;
+            int pubFloatCount = pubLen * FeatureSpecV2.TokFloatDim;
+            if (enc.PubLen > 0)
+            {
+                int srcPubInts = enc.PubLen * FeatureSpecV2.TokIntDim;
+                for (int i = 0; i < srcPubInts; i++) sc.PubInts[i] = enc.PubInts[i];
+                Array.Copy(enc.PubFloats, 0, sc.PubFloats, 0, enc.PubLen * FeatureSpecV2.TokFloatDim);
+                Array.Fill(sc.PubValid, true, 0, enc.PubLen);
+                if (enc.PubLen < pubLen) Array.Fill(sc.PubValid, false, enc.PubLen, pubLen - enc.PubLen);
+            }
+            else
+            {
+                Array.Clear(sc.PubInts, 0, pubIntCount);
+                Array.Clear(sc.PubFloats, 0, pubFloatCount);
+                Array.Fill(sc.PubValid, false, 0, pubLen);
+            }
+
+            int actIntCount = actLen * FeatureSpecV2.ActIntDim;
+            int actFloatCount = actLen * FeatureSpecV2.ActFloatDim;
+            if (enc.ActLen > 0)
+            {
+                int srcActInts = enc.ActLen * FeatureSpecV2.ActIntDim;
+                for (int i = 0; i < srcActInts; i++) sc.ActInts[i] = enc.ActInts[i];
+                Array.Copy(enc.ActFloats, 0, sc.ActFloats, 0, enc.ActLen * FeatureSpecV2.ActFloatDim);
+                Array.Fill(sc.ActValid, true, 0, enc.ActLen);
+                if (enc.ActLen < actLen) Array.Fill(sc.ActValid, false, enc.ActLen, actLen - enc.ActLen);
+            }
+            else
+            {
+                Array.Clear(sc.ActInts, 0, actIntCount);
+                Array.Clear(sc.ActFloats, 0, actFloatCount);
+                Array.Fill(sc.ActValid, false, 0, actLen);
+            }
+
+            sc.PubIntShape[0] = 1; sc.PubIntShape[1] = pubLen; sc.PubIntShape[2] = FeatureSpecV2.TokIntDim;
+            sc.PubFloatShape[0] = 1; sc.PubFloatShape[1] = pubLen; sc.PubFloatShape[2] = FeatureSpecV2.TokFloatDim;
+            sc.PubValidShape[0] = 1; sc.PubValidShape[1] = pubLen;
+            sc.ActIntShape[0] = 1; sc.ActIntShape[1] = actLen; sc.ActIntShape[2] = FeatureSpecV2.ActIntDim;
+            sc.ActFloatShape[0] = 1; sc.ActFloatShape[1] = actLen; sc.ActFloatShape[2] = FeatureSpecV2.ActFloatDim;
+            sc.ActValidShape[0] = 1; sc.ActValidShape[1] = actLen;
+
+            var memInfo = OrtMemoryInfo.DefaultInstance;
+            float[] logits;
+            float pubVal = 0f;
+            float[] beliefHand = null;
+            float[] beliefDeck = null;
+            bool fetchBelief = wantBelief && _modelMeta.HasBeliefHead && _session.OutputNames.Count >= 4;
+            var outNames = fetchBelief ? _session.OutputNames : V2OutputNamesNoBelief;
+
+            try
+            {
+                sc.Inputs[0] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.GInts.AsMemory(0, FeatureSpecV2.GlobalIntDim), sc.GIntShape);
+                sc.Inputs[1] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.GFloats.AsMemory(0, FeatureSpecV2.GlobalFloatDim), sc.GFloatShape);
+                sc.Inputs[2] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.PubInts.AsMemory(0, pubIntCount), sc.PubIntShape);
+                sc.Inputs[3] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.PubFloats.AsMemory(0, pubFloatCount), sc.PubFloatShape);
+                sc.Inputs[4] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.PubValid.AsMemory(0, pubLen), sc.PubValidShape);
+                sc.Inputs[5] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.ActInts.AsMemory(0, actIntCount), sc.ActIntShape);
+                sc.Inputs[6] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.ActFloats.AsMemory(0, actFloatCount), sc.ActFloatShape);
+                sc.Inputs[7] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.ActValid.AsMemory(0, actLen), sc.ActValidShape);
+
+                using var results = _session.Run(SharedRunOptions, V2InputNames, sc.Inputs, outNames);
+                var logSpan = results[0].GetTensorDataAsSpan<float>();
+                logits = new float[enc.ActLen];
+                logSpan.Slice(0, enc.ActLen).CopyTo(logits);
+
+                if (results.Count > 1)
+                    pubVal = results[1].GetTensorDataAsSpan<float>()[0];
+
+                if (fetchBelief && results.Count >= 4)
+                {
+                    var bhSpan = results[2].GetTensorDataAsSpan<float>();
+                    var bdSpan = results[3].GetTensorDataAsSpan<float>();
+                    beliefHand = new float[bhSpan.Length];
+                    beliefDeck = new float[bdSpan.Length];
+                    bhSpan.CopyTo(beliefHand);
+                    bdSpan.CopyTo(beliefDeck);
+                }
+            }
+            finally
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    sc.Inputs[i]?.Dispose();
+                    sc.Inputs[i] = null;
+                }
+            }
+            return (logits, pubVal, beliefHand, beliefDeck);
+        }
+
+        private static int Argmax(float[] logits)
+        {
+            int best = 0;
+            float bestVal = float.NegativeInfinity;
+            for (int i = 0; i < logits.Length; i++)
+            {
+                if (logits[i] > bestVal) { bestVal = logits[i]; best = i; }
+            }
+            return best;
+        }
+
+        private void RecordMenuTriggerFromMove(RoundInfo chosen)
+        {
+            if (chosen == null || chosen.IsPass)
+            {
+                _menuTriggerCardId = null;
+            }
+            else if (chosen.HandCardIndex == -1)
+            {
+                if (Data.MyLeader != null && Data.MyLeader.Count > 0 && Data.MyLeader[0] != null && !string.IsNullOrEmpty(Data.MyLeader[0].CardId))
+                    _menuTriggerCardId = Data.MyLeader[0].CardId;
+            }
+            else if (chosen.HandCardIndex >= 0 && chosen.HandCardIndex < Data.MyHandCard.Count &&
+                     Data.MyHandCard[chosen.HandCardIndex] != null && !string.IsNullOrEmpty(Data.MyHandCard[chosen.HandCardIndex].CardId))
+            {
+                _menuTriggerCardId = Data.MyHandCard[chosen.HandCardIndex].CardId;
+            }
+        }
+
+        private ServerV5.DecisionContextV5 MakeV5Context(bool allowVoluntaryDiscard = false)
+        {
+            var gameRef = _rollout?.ForkGame ?? _liveGame;
+            int mySeat = ResolveMySeat();
+            IReadOnlyList<PublicTurnEvent> hist = null;
+            if (gameRef?.PublicHistoryV5 != null)
+                hist = gameRef.PublicHistoryV5 as IReadOnlyList<PublicTurnEvent> ?? gameRef.PublicHistoryV5.ToList();
+            else if (gameRef?.PublicHistory != null)
+                hist = gameRef.PublicHistory as IReadOnlyList<PublicTurnEvent> ?? gameRef.PublicHistory.ToList();
+
+            bool coinPublic = (_coinBidCompleted || _rollout != null) && gameRef != null && gameRef.IsCoinPubliclyRevealed;
+            int bal = coinPublic ? gameRef.balancePoint : _balancePoint;
+            bool isBlue = coinPublic ? (gameRef.RedCoin[0] == mySeat) : _isBlueCoin;
+            bool wentFirst = coinPublic ? (gameRef.RedCoin[Math.Clamp(_smallRound - 1, 0, 2)] == mySeat) : _wentFirstThisRound;
+
+            _v5Tracker.SyncLeadersFromData(Data);
+            return new ServerV5.DecisionContextV5
+            {
+                Data = Data,
+                Tracker = _v5Tracker,
+                SmallRound = _smallRound,
+                TurnInRound = _turnInRound,
+                MulliganRemaining = _mulliganRemaining,
+                IsBlueCoin = isBlue,
+                BalancePoint = bal,
+                MyFaction = ResolveMyFaction(),
+                EnemyFaction = ResolveEnemyFaction(),
+                R1WinnerMe = _r1WinnerMe,
+                WentFirstThisRound = wentFirst,
+                MySeat = mySeat,
+                AllowVoluntaryDiscard = allowVoluntaryDiscard,
+                PublicHistory = hist,
+            };
+        }
+
+        private (float[] Logits, float PubValue, float[] PubAux) InferV5(ServerV5.EncodedDecisionV5 enc)
+        {
+            int hotActual = Math.Clamp(enc.PubHotLen, 0, enc.PubLen);
+            int coldActual = Math.Max(0, enc.PubLen - hotActual);
+            int hotLen = Math.Max(1, hotActual);
+            int coldLen = Math.Max(1, coldActual);
+            int actLen = Math.Max(1, enc.ActLen);
+
+            var sc = V5Scratch.Value;
+            sc.EnsureHotCapacity(hotLen);
+            sc.EnsureColdCapacity(coldLen);
+            sc.EnsureActCapacity(actLen);
+
+            for (int i = 0; i < ServerV5.FeatureSpecV5.GlobalIntDim; i++) sc.GInts[i] = enc.GlobalInts[i];
+            Array.Copy(enc.GlobalFloats, 0, sc.GFloats, 0, ServerV5.FeatureSpecV5.GlobalFloatDim);
+
+            int hotIntCount = hotLen * ServerV5.FeatureSpecV5.TokIntDim;
+            int hotFloatCount = hotLen * ServerV5.FeatureSpecV5.TokFloatDim;
+            if (hotActual > 0)
+            {
+                int srcHotInts = hotActual * ServerV5.FeatureSpecV5.TokIntDim;
+                for (int i = 0; i < srcHotInts; i++) sc.HotInts[i] = enc.PubInts[i];
+                Array.Copy(enc.PubFloats, 0, sc.HotFloats, 0, hotActual * ServerV5.FeatureSpecV5.TokFloatDim);
+                Array.Fill(sc.HotValid, true, 0, hotActual);
+                if (hotActual < hotLen) Array.Fill(sc.HotValid, false, hotActual, hotLen - hotActual);
+            }
+            else
+            {
+                Array.Clear(sc.HotInts, 0, hotIntCount);
+                Array.Clear(sc.HotFloats, 0, hotFloatCount);
+                Array.Fill(sc.HotValid, false, 0, hotLen);
+            }
+
+            int coldIntCount = coldLen * ServerV5.FeatureSpecV5.TokIntDim;
+            int coldFloatCount = coldLen * ServerV5.FeatureSpecV5.TokFloatDim;
+            if (coldActual > 0)
+            {
+                int srcIntOff = hotActual * ServerV5.FeatureSpecV5.TokIntDim;
+                int srcColdInts = coldActual * ServerV5.FeatureSpecV5.TokIntDim;
+                for (int i = 0; i < srcColdInts; i++) sc.ColdInts[i] = enc.PubInts[srcIntOff + i];
+                Array.Copy(enc.PubFloats, hotActual * ServerV5.FeatureSpecV5.TokFloatDim, sc.ColdFloats, 0, coldActual * ServerV5.FeatureSpecV5.TokFloatDim);
+                Array.Fill(sc.ColdValid, true, 0, coldActual);
+                if (coldActual < coldLen) Array.Fill(sc.ColdValid, false, coldActual, coldLen - coldActual);
+            }
+            else
+            {
+                Array.Clear(sc.ColdInts, 0, coldIntCount);
+                Array.Clear(sc.ColdFloats, 0, coldFloatCount);
+                sc.ColdValid[0] = false;
+            }
+
+            int actIntCount = actLen * ServerV5.FeatureSpecV5.ActIntDim;
+            int actFloatCount = actLen * ServerV5.FeatureSpecV5.ActFloatDim;
+            if (enc.ActLen > 0)
+            {
+                int srcActInts = enc.ActLen * ServerV5.FeatureSpecV5.ActIntDim;
+                for (int i = 0; i < srcActInts; i++) sc.ActInts[i] = enc.ActInts[i];
+                Array.Copy(enc.ActFloats, 0, sc.ActFloats, 0, enc.ActLen * ServerV5.FeatureSpecV5.ActFloatDim);
+                Array.Fill(sc.ActValid, true, 0, enc.ActLen);
+                if (enc.ActLen < actLen) Array.Fill(sc.ActValid, false, enc.ActLen, actLen - enc.ActLen);
+            }
+            else
+            {
+                Array.Clear(sc.ActInts, 0, actIntCount);
+                Array.Clear(sc.ActFloats, 0, actFloatCount);
+                Array.Fill(sc.ActValid, false, 0, actLen);
+            }
+
+            sc.HotIntShape[0] = 1; sc.HotIntShape[1] = hotLen; sc.HotIntShape[2] = ServerV5.FeatureSpecV5.TokIntDim;
+            sc.HotFloatShape[0] = 1; sc.HotFloatShape[1] = hotLen; sc.HotFloatShape[2] = ServerV5.FeatureSpecV5.TokFloatDim;
+            sc.HotValidShape[0] = 1; sc.HotValidShape[1] = hotLen;
+
+            sc.ColdIntShape[0] = 1; sc.ColdIntShape[1] = coldLen; sc.ColdIntShape[2] = ServerV5.FeatureSpecV5.TokIntDim;
+            sc.ColdFloatShape[0] = 1; sc.ColdFloatShape[1] = coldLen; sc.ColdFloatShape[2] = ServerV5.FeatureSpecV5.TokFloatDim;
+            sc.ColdValidShape[0] = 1; sc.ColdValidShape[1] = coldLen;
+
+            sc.ActIntShape[0] = 1; sc.ActIntShape[1] = actLen; sc.ActIntShape[2] = ServerV5.FeatureSpecV5.ActIntDim;
+            sc.ActFloatShape[0] = 1; sc.ActFloatShape[1] = actLen; sc.ActFloatShape[2] = ServerV5.FeatureSpecV5.ActFloatDim;
+            sc.ActValidShape[0] = 1; sc.ActValidShape[1] = actLen;
+
+            var memInfo = OrtMemoryInfo.DefaultInstance;
+            float[] logits;
+            float pubVal = 0f;
+            float[] pubAux = null;
+
+            try
+            {
+                sc.Inputs[0] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.GInts.AsMemory(0, ServerV5.FeatureSpecV5.GlobalIntDim), sc.GIntShape);
+                sc.Inputs[1] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.GFloats.AsMemory(0, ServerV5.FeatureSpecV5.GlobalFloatDim), sc.GFloatShape);
+                sc.Inputs[2] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.HotInts.AsMemory(0, hotIntCount), sc.HotIntShape);
+                sc.Inputs[3] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.HotFloats.AsMemory(0, hotFloatCount), sc.HotFloatShape);
+                sc.Inputs[4] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.HotValid.AsMemory(0, hotLen), sc.HotValidShape);
+                sc.Inputs[5] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.ColdInts.AsMemory(0, coldIntCount), sc.ColdIntShape);
+                sc.Inputs[6] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.ColdFloats.AsMemory(0, coldFloatCount), sc.ColdFloatShape);
+                sc.Inputs[7] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.ColdValid.AsMemory(0, coldLen), sc.ColdValidShape);
+                sc.Inputs[8] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.ActInts.AsMemory(0, actIntCount), sc.ActIntShape);
+                sc.Inputs[9] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.ActFloats.AsMemory(0, actFloatCount), sc.ActFloatShape);
+                sc.Inputs[10] = OrtValue.CreateTensorValueFromMemory(memInfo, sc.ActValid.AsMemory(0, actLen), sc.ActValidShape);
+
+                using var results = _session.Run(SharedRunOptions, V5InputNames, sc.Inputs, _session.OutputNames);
+                var logSpan = results[0].GetTensorDataAsSpan<float>();
+                logits = new float[enc.ActLen];
+                logSpan.Slice(0, enc.ActLen).CopyTo(logits);
+
+                if (results.Count > 1)
+                    pubVal = results[1].GetTensorDataAsSpan<float>()[0];
+
+                if (results.Count > 2)
+                {
+                    var auxSpan = results[2].GetTensorDataAsSpan<float>();
+                    pubAux = new float[auxSpan.Length];
+                    auxSpan.CopyTo(pubAux);
+                }
+            }
+            finally
+            {
+                for (int i = 0; i < 11; i++)
+                {
+                    sc.Inputs[i]?.Dispose();
+                    sc.Inputs[i] = null;
+                }
+            }
+            return (logits, pubVal, pubAux);
+        }
+
         private async Task HandleGetDragOrPassAsync()
         {
+            if (_modelMeta.FeatureVersion >= 5)
+            {
+                _v5Tracker.OnBeforePlayOrPassTurn(Data);
+                _coinBidCompleted = true;
+                if (_rollout != null && _rollout.PliesCompleted == 0)
+                {
+                    _rollout.PliesCompleted = 1;
+                    var chosenRoot5 = _rollout.RootAction;
+                    _v5Tracker.OnPlayerChosePlayOrPass(Data, chosenRoot5);
+                    if (!chosenRoot5.IsPass && chosenRoot5.HandCardIndex == -1) Data.IsMyLeader = false;
+                    await SendAsync(Operation.Create(UserOperationType.RoundOperate, chosenRoot5));
+                    return;
+                }
+                _turnInRound++;
+                var (enc5, actions5) = ServerV5.NeuralEncoderV5.EncodePlayOrPass(MakeV5Context(allowVoluntaryDiscard: false));
+                if (_rollout != null)
+                {
+                    bool depthReached = _rollout.StopAtRoundEnd
+                        ? (_smallRound > _rollout.StartRound || _rollout.PliesCompleted >= _rollout.MinPlies)
+                        : (_rollout.PliesCompleted >= _rollout.MinPlies);
+                    bool roundReached = !_rollout.RequireRound3Leaf || _smallRound >= 3 || _rollout.PliesCompleted >= _rollout.MaxPlies;
+                    bool seatAligned = _rolloutSeatId == _rollout.MySeat || _rollout.PliesCompleted >= _rollout.MaxPlies;
+                    if (depthReached && roundReached && seatAligned)
+                    {
+                        var (_, pv5, _) = InferV5(enc5);
+                        _rollout.LeafValue = (_rolloutSeatId == _rollout.MySeat) ? pv5 : -pv5;
+                        _rollout.ReachedLeaf = true;
+                        _rollout.ForkGame.StopSearchSimulation();
+                        await SendAsync(Operation.Create(UserOperationType.RoundOperate, new RoundInfo { IsPass = true }));
+                        return;
+                    }
+                    _rollout.PliesCompleted++;
+                    bool forbidPassR5 = IsMustWinPassSuicidal(actions5);
+                    int rIdx5 = actions5.Count <= 1 ? 0 : ArgmaxFiltered(InferV5(enc5).Logits, actions5, allowPass: !forbidPassR5);
+                    var rMove5 = actions5[rIdx5];
+                    _v5Tracker.OnPlayerChosePlayOrPass(Data, rMove5);
+                    if (!rMove5.IsPass && rMove5.HandCardIndex == -1) Data.IsMyLeader = false;
+                    await SendAsync(Operation.Create(UserOperationType.RoundOperate, rMove5));
+                    return;
+                }
+                var swV5 = Stopwatch.StartNew();
+                int chosenV5 = 0;
+                if (actions5.Count > 1)
+                {
+                    var (logitsV5, _, _) = InferV5(enc5);
+                    bool forbidPass5 = IsMustWinPassSuicidal(actions5);
+                    chosenV5 = ArgmaxFiltered(logitsV5, actions5, allowPass: !forbidPass5);
+                }
+                swV5.Stop();
+                RecordLiveTurnLatency(swV5.Elapsed.TotalMilliseconds);
+                int remV5 = _decisionDelayMs - (int)swV5.ElapsedMilliseconds;
+                if (remV5 > 0) await Task.Delay(remV5);
+
+                var moveV5 = actions5[chosenV5];
+                _v5Tracker.OnPlayerChosePlayOrPass(Data, moveV5);
+                if (!moveV5.IsPass && moveV5.HandCardIndex == -1) Data.IsMyLeader = false;
+                await SendAsync(Operation.Create(UserOperationType.RoundOperate, moveV5));
+                return;
+            }
+            _lastMenuSwitchModeHash = 0;
+            _lastMenuSwitchOptionIndex = -1;
+            _coinBidCompleted = true;
+            // M13 fix: force Ply 0 root action BEFORE incrementing _turnInRound or encoding the board
+            if (_rollout != null && _rollout.PliesCompleted == 0 && _modelMeta.FeatureVersion >= 2)
+            {
+                _rollout.PliesCompleted = 1;
+                var chosenRoot = _rollout.RootAction;
+                RecordMenuTriggerFromMove(chosenRoot);
+                if (!chosenRoot.IsPass && chosenRoot.HandCardIndex == -1) Data.IsMyLeader = false;
+                await SendAsync(Operation.Create(UserOperationType.RoundOperate, chosenRoot));
+                return;
+            }
             _turnInRound++;
+            if (_modelMeta.FeatureVersion >= 2)
+            {
+                var (enc, actionsV2) = ObservationEncoderV2.EncodePlayOrPass(MakeV2Context());
+                if (_rollout != null)
+                {
+                    await HandleRolloutDragOrPassV2Async(enc, actionsV2);
+                    return;
+                }
+                var swV2 = Stopwatch.StartNew();
+                int chosenV2 = await ChooseLivePlayOrPassV2Async(enc, actionsV2);
+                swV2.Stop();
+                RecordLiveTurnLatency(swV2.Elapsed.TotalMilliseconds);
+                int remV2 = _decisionDelayMs - (int)swV2.ElapsedMilliseconds;
+                if (remV2 > 0) await Task.Delay(remV2);
+
+                var moveV2 = actionsV2[chosenV2];
+                RecordMenuTriggerFromMove(moveV2);
+                if (!moveV2.IsPass && moveV2.HandCardIndex == -1) Data.IsMyLeader = false;
+                await SendAsync(Operation.Create(UserOperationType.RoundOperate, moveV2));
+                return;
+            }
             var builder = new TokenBuilder();
             AddStandardZones(builder, null, null, null);
 
@@ -404,6 +1269,30 @@ namespace Cynthia.Card.Server
 
         private async Task HandleGetMulliganAsync()
         {
+            if (_modelMeta.FeatureVersion >= 5)
+            {
+                var (enc5, actions5) = ServerV5.NeuralEncoderV5.EncodeMulligan(MakeV5Context());
+                int chosen5 = 0;
+                if (actions5.Count > 1)
+                {
+                    var (logits5, _, _) = InferV5(enc5);
+                    chosen5 = ApplyRoyalDecreeMulliganGuard(actions5, logits5, Argmax(logits5));
+                }
+                await SendAsync(Operation.Create(UserOperationType.MulliganInfo, actions5[chosen5]));
+                return;
+            }
+            if (_modelMeta.FeatureVersion >= 2)
+            {
+                var (enc, actionsV2) = ObservationEncoderV2.EncodeMulligan(MakeV2Context());
+                int chosenV2 = 0;
+                if (actionsV2.Count > 1)
+                {
+                    var (logitsV2, _, _, _) = InferV2(enc, wantBelief: false);
+                    chosenV2 = ApplyRoyalDecreeMulliganGuard(actionsV2, logitsV2, Argmax(logitsV2));
+                }
+                await SendAsync(Operation.Create(UserOperationType.MulliganInfo, actionsV2[chosenV2]));
+                return;
+            }
             var builder = new TokenBuilder();
             AddStandardZones(builder, null, null, null);
 
@@ -513,6 +1402,36 @@ namespace Cynthia.Card.Server
 
             for (int step = 0; step < need && remaining.Count > 0; step++)
             {
+                if (_modelMeta.FeatureVersion >= 5)
+                {
+                    _v5Tracker.OnSubDecisionStep();
+                    int chosen5 = 0;
+                    if (remaining.Count > 1)
+                    {
+                        var (enc5, _) = ServerV5.NeuralEncoderV5.EncodeSelectPlace(MakeV5Context(), info, remaining, pickedSet);
+                        chosen5 = Argmax(InferV5(enc5).Logits);
+                    }
+                    var chosenLoc5 = remaining[chosen5];
+                    picked.Add(chosenLoc5);
+                    pickedSet.Add((chosenLoc5.RowPosition, chosenLoc5.CardIndex));
+                    remaining.RemoveAt(chosen5);
+                    continue;
+                }
+                if (_modelMeta.FeatureVersion >= 2)
+                {
+                    int chosenV2 = 0;
+                    if (remaining.Count > 1)
+                    {
+                        var (enc, _) = ObservationEncoderV2.EncodeSelectPlace(MakeV2Context(), info, remaining, pickedSet);
+                        var (logitsV2, _, _, _) = InferV2(enc, wantBelief: false);
+                        chosenV2 = Argmax(logitsV2);
+                    }
+                    var chosenLocV2 = remaining[chosenV2];
+                    picked.Add(chosenLocV2);
+                    pickedSet.Add((chosenLocV2.RowPosition, chosenLocV2.CardIndex));
+                    remaining.RemoveAt(chosenV2);
+                    continue;
+                }
                 var selectableSet = new HashSet<(RowPosition, int)>(remaining.Select(l => (l.RowPosition, l.CardIndex)));
                 var builder = new TokenBuilder();
                 AddStandardZones(builder, selectableSet, pickedSet, info.SelectCard);
@@ -591,6 +1510,50 @@ namespace Cynthia.Card.Server
 
             for (int step = 0; step < maxNeed; step++)
             {
+                if (_modelMeta.FeatureVersion >= 5)
+                {
+                    var (enc5, actions5) = ServerV5.NeuralEncoderV5.EncodeSelectMenu(MakeV5Context(), info, pickedSet);
+                    int chosen5 = actions5.Count <= 1 ? 0 : Argmax(InferV5(enc5).Logits);
+                    int choice5 = actions5[chosen5];
+                    if (choice5 == -1) break;
+                    picked.Add(choice5);
+                    pickedSet.Add(choice5);
+                    if (isCoinBid)
+                    {
+                        _balancePoint = info.SelectList[choice5].Strength;
+                        break;
+                    }
+                    if (choice5 >= 0 && choice5 < info.SelectList.Count)
+                    {
+                        short modalId = ServerV5.VocabV5.Instance.GetModalOptionId(info.SelectList[choice5]);
+                        _v5Tracker.OnPlayerChoseMenuOption(modalId, info, choice5);
+                    }
+                    continue;
+                }
+                if (_modelMeta.FeatureVersion >= 2)
+                {
+                    var (enc, actionsV2) = ObservationEncoderV2.EncodeSelectMenu(MakeV2Context(), info, pickedSet);
+                    int chosenV2 = actionsV2.Count <= 1 ? 0 : Argmax(InferV2(enc, wantBelief: false).Logits);
+                    int choiceV2 = actionsV2[chosenV2];
+                    if (choiceV2 == -1) break;
+                    picked.Add(choiceV2);
+                    pickedSet.Add(choiceV2);
+                    if (isCoinBid)
+                    {
+                        _balancePoint = info.SelectList[choiceV2].Strength;
+                        break;
+                    }
+                    if (choiceV2 >= 0 && choiceV2 < info.SelectList.Count)
+                    {
+                        short mh = ObservationEncoderV2.ComputeMenuModeHash(info.SelectList[choiceV2], isCoinBid: false);
+                        if (mh > 0)
+                        {
+                            _lastMenuSwitchModeHash = mh;
+                            _lastMenuSwitchOptionIndex = choiceV2;
+                        }
+                    }
+                    continue;
+                }
                 var builder = new TokenBuilder();
                 var optionTokenMap = new int[info.SelectList.Count];
                 Array.Fill(optionTokenMap, -1);
@@ -648,6 +1611,21 @@ namespace Cynthia.Card.Server
                 await SendAsync(Operation.Create(UserOperationType.SelectRowInfo, RowPosition.Banish));
                 return;
             }
+            if (_modelMeta.FeatureVersion >= 5)
+            {
+                _v5Tracker.OnSubDecisionStep();
+                var (enc5, actions5) = ServerV5.NeuralEncoderV5.EncodeSelectRow(MakeV5Context(), selectCard, rowPart);
+                int chosen5 = actions5.Count <= 1 ? 0 : Argmax(InferV5(enc5).Logits);
+                await SendAsync(Operation.Create(UserOperationType.SelectRowInfo, actions5[chosen5]));
+                return;
+            }
+            if (_modelMeta.FeatureVersion >= 2)
+            {
+                var (enc, actionsV2) = ObservationEncoderV2.EncodeSelectRow(MakeV2Context(), selectCard, rowPart);
+                int chosenV2 = actionsV2.Count <= 1 ? 0 : Argmax(InferV2(enc, wantBelief: false).Logits);
+                await SendAsync(Operation.Create(UserOperationType.SelectRowInfo, actionsV2[chosenV2]));
+                return;
+            }
             var builder = new TokenBuilder();
             AddStandardZones(builder, null, null, selectCard);
             short triggerIdx = ResolveCardIdxAt(selectCard);
@@ -670,6 +1648,21 @@ namespace Cynthia.Card.Server
 
         private async Task HandlePlayCardAsync(CardLocation location)
         {
+            if (_modelMeta.FeatureVersion >= 5)
+            {
+                _v5Tracker.OnSubDecisionStep();
+                var (enc5, actions5) = ServerV5.NeuralEncoderV5.EncodePlayCard(MakeV5Context(), location);
+                int chosen5 = actions5.Count <= 1 ? 0 : Argmax(InferV5(enc5).Logits);
+                await SendAsync(Operation.Create(UserOperationType.PlayCardInfo, actions5[chosen5]));
+                return;
+            }
+            if (_modelMeta.FeatureVersion >= 2)
+            {
+                var (enc, actionsV2) = ObservationEncoderV2.EncodePlayCard(MakeV2Context(), location);
+                int chosenV2 = actionsV2.Count <= 1 ? 0 : Argmax(InferV2(enc, wantBelief: false).Logits);
+                await SendAsync(Operation.Create(UserOperationType.PlayCardInfo, actionsV2[chosenV2]));
+                return;
+            }
             var builder = new TokenBuilder();
             AddStandardZones(builder, null, null, location);
             var card = SafeGetCard(location);

@@ -11,7 +11,7 @@ namespace Cynthia.Card
 
         public async Task HandleEvent(AfterTurnOver @event)
         {
-            // var list_jingling = Game.GetPlaceCards(Card.PlayerIndex).FilterCards(filter: x => x != Card && x.Status.HealthStatus < 0).ToList();
+            if (@event.PlayerIndex != PlayerIndex || !Card.Status.CardRow.IsInDeck()) return;
 
             var listElf = Game.GetPlaceCards(Card.PlayerIndex).FilterCards(filter: x => x.HasAllCategorie(Categorie.Elf)).ToList();
             int elfNum = listElf.Count();

@@ -23,7 +23,11 @@ namespace Cynthia.Card
             {
                 if (card.Status.CardRow.IsOnPlace())
                 {
-                    card.Status.IsImmue = false;
+                    if (card.Status.IsImmue)
+                    {
+                        card.Status.IsImmue = false;
+                        await Game.ShowSetCard(card);
+                    }
                     if (card.Status.IsSpying)
                         await card.Effect.Spying(Card);
                 }

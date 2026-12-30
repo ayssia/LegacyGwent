@@ -49,9 +49,9 @@ namespace Cynthia.Card
             {
                 if (entry.Card.Status.CardRow.IsInDeck())
                 {
-                    await Game.ShowCardMove(
-                        new CardLocation(RowPosition.MyCemetery, 0),
-                        entry.Card);
+                    // Honor Doomed and any removal already queued by Damage.
+                    // Moving a unit to the cemetery is not a discard.
+                    await entry.Card.Effect.ToCemetery();
                 }
             }
 

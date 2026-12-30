@@ -13783,7 +13783,7 @@ namespace Cynthia.Card
                     IsDerive = false,
                     Categories = new Categorie[]{ Categorie.Soldier},
                     Flavor = "只要他继续为正义而战，骑士团和烈焰就永不熄灭。",
-                    Info = "每回合结束时，若同排没有其它友军单位，则获得1点增益；若场上没有其它友军单位，则额外获得3点增益。",
+                    Info = "休战：每回合结束时，若同排没有其它友军单位，则获得1点增益；若场上没有其它友军单位，则额外获得3点增益。",
                     CardArtsId = "202639",
                     LinkedCards=new List<String> {},
                 }

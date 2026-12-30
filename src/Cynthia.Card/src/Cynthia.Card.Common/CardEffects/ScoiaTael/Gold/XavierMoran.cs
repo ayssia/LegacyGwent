@@ -21,13 +21,17 @@ namespace Cynthia.Card
             if (@event.Target != Card && @event.Target.PlayerIndex == PlayerIndex &&
                 @event.Target.HasAllCategorie(Categorie.Dwarf) &&
                 @event.Target.Status.Strength > _strongestDwarf)
+            {
                 _strongestDwarf = @event.Target.Status.Strength;
+                Card.Status.EffectCounter = _strongestDwarf;
+            }
             return Task.CompletedTask;
         }
 
         public Task HandleEvent(AfterRoundOver @event)
         {
             _strongestDwarf = 0;
+            Card.Status.EffectCounter = 0;
             return Task.CompletedTask;
         }
     }

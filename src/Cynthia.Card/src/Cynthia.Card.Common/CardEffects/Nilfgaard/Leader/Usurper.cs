@@ -10,18 +10,20 @@ namespace Cynthia.Card
         public Usurper(GameCard card) : base(card) { }
         public override async Task<int> CardPlayEffect(bool isSpying, bool isReveal)
         {
-            var opponent = AnotherPlayer;
-            var opponentFaction = Game.PlayerBaseDeck[opponent].Leader.Faction;
+            // Usurper is a Spy (EnemyRow): Card.PlayerIndex is the opponent, AnotherPlayer is the caster.
+            var caster = AnotherPlayer;
+            var opponentFaction = Game.PlayerBaseDeck[PlayerIndex].Leader.Faction;
             var createCards = GwentMap.GetGenerateCardsId(
                 x => x.Group == Group.Leader &&
                     x.Faction == opponentFaction &&
-                    !x.HasAnyCategorie(Categorie.Agent));
+                    x.CardInfo().CardUseInfo != CardUseInfo.EnemyRow &&
+                    x.CardId != CardId.Usurper);
             var count = await Game.CreateAndMoveStay(
-                opponent,
+                caster,
                 createCards.ToArray(),
                 1, source: Card);
             if (count == 0) return 0;
-            await Game.RowToList(opponent, RowPosition.MyStay).First().Effect.Boost(1, Card);
+            await Game.RowToList(caster, RowPosition.MyStay).First().Effect.Boost(1, Card);
             return 1;
         }
     }

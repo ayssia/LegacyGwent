@@ -99,11 +99,11 @@ namespace Cynthia.Card
 
         private async Task<int> RandomDamage()
         {
-            var list = Game.GetPlaceCards(AnotherPlayer).ToList();
-
             for (int i = 0; i < 8; i++)
             {
-                var realList = list.Where(x => x.CardPoint() > 0).ToList();
+                var realList = Game.GetPlaceCards(AnotherPlayer)
+                    .Where(x => x.Status.CardRow.IsOnPlace() && x.CardPoint() > 0)
+                    .ToList();
                 if (!realList.Any()) return 0;
                 var card = realList.Mess(RNG).First();
                 await card.Effect.Damage(2, Card);

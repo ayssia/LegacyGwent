@@ -11,7 +11,11 @@ namespace Cynthia.Card
         public Gascon(GameCard card) : base(card) { }
         public override async Task<int> CardPlayEffect(bool isSpying, bool isReveal)
         {
-            var selectedrow = await Game.GetSelectRow(PlayerIndex, Card, TurnType.All.GetRow());
+            if (Card.Status.HealthStatus < 2 || !Card.Status.CardRow.IsOnPlace())
+            {
+                return 0;
+            }
+            var selectedrow = Card.Status.CardRow;
             var cards = Game.RowToList(AnotherPlayer, selectedrow).IgnoreConcealAndDead()
                 .Concat(Game.RowToList(PlayerIndex, selectedrow).IgnoreConcealAndDead())
                 .Where(card => card != Card)
